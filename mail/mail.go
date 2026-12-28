@@ -209,8 +209,10 @@ var (
 	// ErrTooLarge is the error for a message over MaxSize, or over the size
 	// the server takes.
 	ErrTooLarge = problem.New(problem.TooLarge, "mail: message too large")
-	// ErrRejected is wrapped by a ReplyError for a 5xx reply: trying again
-	// gets the same answer.
+	// ErrRejected is wrapped by a ReplyError for every 5xx reply, such as
+	// an unknown recipient or a wrong password: trying again gets the same
+	// answer. A job returns queue.Stop(err) for it, and queue retry runs the
+	// job again once the cause is fixed.
 	ErrRejected = errors.New("mail: rejected")
 	// ErrNoDriver means no driver is registered under Config.Driver.
 	ErrNoDriver = errors.New("mail: no driver")
