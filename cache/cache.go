@@ -77,7 +77,8 @@ type Store interface {
 }
 
 // Cache is the app's cache, one Store and its settings, made by New or
-// NewStore. It is safe for many goroutines.
+// NewStore. It is safe for many goroutines. On a nil Cache, an app without a
+// CacheDriver, every call on a Space fails with ErrNoDriver.
 type Cache struct {
 	// store holds the bytes.
 	store Store
@@ -165,8 +166,12 @@ type Driver interface {
 	Open(ctx context.Context, cfg Config) (Store, error)
 }
 
-// ErrNoDriver means no driver is registered under Config.Driver.
+// ErrNoDriver means no driver is registered under Config.Driver, or the app
+// has no cache.
 var ErrNoDriver = errors.New("cache: no driver")
+
+// errNoCache is the ErrNoDriver of a nil Cache, an app without a CacheDriver.
+var errNoCache = fmt.Errorf("%w: add CacheDriver to the config, set CACHE_DRIVER and import the driver's package", ErrNoDriver)
 
 // drivers is the drivers Register keeps.
 var drivers = registry.New[Driver]("cache", "memory", "redis")
@@ -240,7 +245,7 @@ func check(cfg Config) error {
 // Close closes the store New opened when it is an io.Closer, such as the
 // redis driver's connections. A Store given to NewStore stays open.
 func (c *Cache) Close() error {
-	if c.closer == nil {
+	if c == nil || c.closer == nil {
 		return nil
 	}
 
@@ -251,6 +256,10 @@ func (c *Cache) Close() error {
 // empty, over 250 bytes, or holds a colon or control byte makes every call on
 // the space fail with ErrKey.
 func (c *Cache) Space(name string) *Space {
+	if c == nil {
+		return &Space{name: name, err: errNoCache}
+	}
+
 	var err error
 	if reason, colon := checkName(name); reason != "" || colon {
 		err = fmt.Errorf("%w: %s: space name", ErrKey, cmp.Or(reason, colonReason))

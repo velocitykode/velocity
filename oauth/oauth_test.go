@@ -345,7 +345,7 @@ func TestOpen(t *testing.T) {
 	app := apptest.New(t, nil, baseFields())
 	app.HTTPClient, app.Cache, app.RateLimits = nil, nil, nil
 	_, err = Open(t.Context(), app)
-	wantErr(t, "Open with no client, cache or limits", err, "app.HTTPClient", "field CacheDriver", "field RateLimitDriver")
+	wantErr(t, "Open with no client, cache or limits", err, "app.HTTPClient", "field CacheDriver", "keeps what it fetches in app.Cache; add CacheDriver to the config, set CACHE_DRIVER and import", "field RateLimitDriver")
 
 	// Federate refuses a bad issuer, a nil mapper, a second mapper and the
 	// home issuer.

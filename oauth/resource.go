@@ -198,7 +198,7 @@ func fetcherNeeds(app *velocity.App, role string) []error {
 	}
 
 	if app.Cache == nil {
-		errs = append(errs, config.Invalid("cache", "Driver", "", "must be set: the oauth "+role+" keeps what it fetches in app.Cache"))
+		errs = append(errs, config.Invalid("cache", "Driver", "", "must be set: the oauth "+role+" keeps what it fetches in app.Cache; add CacheDriver to the config, set CACHE_DRIVER and import the driver's package"))
 	}
 
 	if app.RateLimits == nil {

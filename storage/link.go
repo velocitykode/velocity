@@ -16,6 +16,10 @@ import (
 // Signer or fails with ErrNoLinks. An s3 link signed with temporary
 // credentials stops when they expire.
 func (f *Files) URL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if f == nil {
+		return "", errNoFiles
+	}
+
 	if err := CheckKey(key); err != nil {
 		return "", err
 	}
@@ -54,6 +58,10 @@ func (f *Files) purpose() string { return "storage:link:" + f.linkPath + ":" + f
 // ServeLink answers a link URL made: it opens the token in the query
 // parameter t, checks its expiry and serves the file. Route it at LinkPath.
 func (f *Files) ServeLink(w http.ResponseWriter, r *http.Request) error {
+	if f == nil {
+		return errNoFiles
+	}
+
 	// Any fault in the token is ErrNotFound, so a caller learns nothing.
 	switch {
 	case f.links == nil:

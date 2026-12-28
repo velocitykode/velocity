@@ -20,6 +20,10 @@ import (
 // it, ErrType outside Types, ErrNoFile without the part, or ErrKey for a bad
 // prefix.
 func (f *Files) Upload(w http.ResponseWriter, r *http.Request, field, prefix string) (Info, error) {
+	if f == nil {
+		return Info{}, errNoFiles
+	}
+
 	// Name the file before reading a byte, so a bad prefix costs nothing.
 	key := strings.ToLower(rand.Text())
 	if prefix != "" {

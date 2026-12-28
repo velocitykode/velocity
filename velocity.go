@@ -36,10 +36,11 @@
 // settings.
 //
 // The core links no driver. A driver registers when the app imports its
-// package, and CacheDriver and StorageDriver pick one by name; each must be
-// declared and set. New builds Sessions and RateLimits only when the app
-// declares SessionDriver or RateLimitDriver, and then it must be set. The
-// app keeps the blank imports in drivers.go:
+// package, and CacheDriver, StorageDriver, SessionDriver and RateLimitDriver
+// pick one by name. New builds Cache, Files, Sessions and RateLimits only
+// when the app declares the field, and then it must be set. A setting of the
+// cache or the files, such as StorageDir, needs the driver field beside it.
+// The app keeps the blank imports in drivers.go:
 //
 //	import (
 //		_ "go.vel.build/velocity/cache/memory"
@@ -152,14 +153,16 @@ type App struct {
 	// Web routes the requests Serve answers.
 	Web *web.Router
 	// Cache keeps values for a while. Its key prefix is CachePrefix, else
-	// the app's Name when it can be one, else cache.
+	// the app's Name when it can be one, else cache. It is nil unless the
+	// app declares CacheDriver; its calls then fail with cache.ErrNoDriver.
 	Cache *cache.Cache
 	// HTTPClient sends requests to other services, logs each call to Log and
 	// passes the request id on as X-Request-Id. An HTTPClientLog, a
 	// *log.Logger, or HTTPClientRequestID field, nil included, takes the
 	// place of either.
 	HTTPClient *httpclient.Client
-	// Files keeps the app's files.
+	// Files keeps the app's files. It is nil unless the app declares
+	// StorageDriver; its calls then fail with storage.ErrNoDriver.
 	Files *storage.Files
 	// Keys is the keyring of AppKey. It is nil when AppKey is empty.
 	Keys *crypt.Keyring
@@ -259,11 +262,13 @@ func New(ctx context.Context, cfg any) (*App, error) {
 		opened(logger)
 	}
 
-	// Open the cache; it connects on first use.
-	if a.Cache, err = openCache(ctx, v, st.cache); err != nil {
-		errs = append(errs, err)
-	} else {
-		opened(a.Cache)
+	// Open the cache when the app declares one; it connects on first use.
+	if declares(v, "CacheDriver") {
+		if a.Cache, err = openCache(ctx, v, st.cache); err != nil {
+			errs = append(errs, err)
+		} else {
+			opened(a.Cache)
+		}
 	}
 
 	// Build the HTTP client. It logs each call to the logger and passes the
@@ -314,11 +319,14 @@ func New(ctx context.Context, cfg any) (*App, error) {
 		}
 	}
 
-	// Start the file storage. It touches no disk until first used.
-	if a.Files, err = storage.New(ctx, st.storage, links); err != nil {
-		errs = append(errs, noDriver(v, err, "StorageDriver", st.storage.Driver, storage.ErrNoDriver))
-	} else {
-		opened(a.Files)
+	// Start the file storage when the app declares one. It touches no disk
+	// until first used.
+	if declares(v, "StorageDriver") {
+		if a.Files, err = storage.New(ctx, st.storage, links); err != nil {
+			errs = append(errs, noDriver(v, err, "StorageDriver", st.storage.Driver, storage.ErrNoDriver))
+		} else {
+			opened(a.Files)
+		}
 	}
 
 	// Open the rate limit store when the app declares one.
@@ -377,12 +385,12 @@ type hooks struct {
 }
 
 // read returns the settings the app's fields give, starting from each
-// service's defaults, and every field it refuses: a driver field missing or
-// empty, a promoted field, one of the wrong type or a bad HTTPClientAllow
-// or WebProxies range.
+// service's defaults, and every field it refuses: a driver field that is
+// empty or missing beside its settings, a promoted field, one of the wrong
+// type or a bad HTTPClientAllow or WebProxies range.
 func read(v reflect.Value) (settings, error) {
-	// Every driver the config declares is named; there is no default.
-	errs := []error{requireDrivers(v)}
+	// Every driver field the config declares is set; there is no default.
+	errs := []error{checkDrivers(v)}
 
 	// Set each setting the app has a field for, named its prefix plus the
 	// setting. An unset cache prefix falls back later, and the client's
@@ -713,22 +721,29 @@ func openCache(ctx context.Context, app reflect.Value, cfg cache.Config) (*cache
 	return c, nil
 }
 
-// drivers are the config fields that name a service's driver, the keys they
-// are read from, and whether every app must declare them. A service whose
-// field is optional is built only when the app declares the field.
+// drivers are the config fields that name a service's driver, and the keys
+// they are read from. New builds a service only when the app declares its
+// field. settings, when set, is the service's config: a field for one of its
+// settings needs the driver field too.
 var drivers = []struct {
-	field, key string
-	required   bool
-}{{"CacheDriver", "CACHE_DRIVER", true}, {"StorageDriver", "STORAGE_DRIVER", true}, {"SessionDriver", "SESSION_DRIVER", false}, {"RateLimitDriver", "RATELIMIT_DRIVER", false}}
+	field, key, prefix string
+	settings           reflect.Type
+}{
+	{"CacheDriver", "CACHE_DRIVER", "Cache", reflect.TypeFor[cache.Config]()},
+	{"StorageDriver", "STORAGE_DRIVER", "Storage", reflect.TypeFor[storage.Config]()},
+	{"SessionDriver", "SESSION_DRIVER", "Session", nil},
+	{"RateLimitDriver", "RATELIMIT_DRIVER", "RateLimit", nil},
+}
 
-// requireDrivers refuses a config without a field for each required driver,
-// or with an empty driver field: the app names every driver it uses.
-func requireDrivers(app reflect.Value) error {
+// checkDrivers refuses a config with a setting of a service but no driver
+// field for it, or with an empty driver field: the app names every driver it
+// uses.
+func checkDrivers(app reflect.Value) error {
 	var missing, empty []error
 	for _, d := range drivers {
 		if !declares(app, d.field) {
-			if d.required {
-				missing = append(missing, &config.Error{Err: fmt.Errorf("%w: no field: add %s string `env:%q`", config.ErrDeclaration, d.field, d.key), Field: d.field})
+			if name := settingOf(app, d.prefix, d.settings); name != "" {
+				missing = append(missing, &config.Error{Err: fmt.Errorf("%w: %s is set up but no driver is named: add %s string `env:%q`", config.ErrDeclaration, name, d.field, d.key), Field: d.field})
 			}
 
 			continue
@@ -741,6 +756,22 @@ func requireDrivers(app reflect.Value) error {
 	}
 
 	return errors.Join(append(missing, empty...)...)
+}
+
+// settingOf returns the first field of the app that is a setting of the
+// service whose config is settings, or "" when it has none.
+func settingOf(app reflect.Value, prefix string, settings reflect.Type) string {
+	if settings == nil {
+		return ""
+	}
+
+	for f := range settings.Fields() {
+		if declares(app, prefix+f.Name) {
+			return prefix + f.Name
+		}
+	}
+
+	return ""
 }
 
 // declares reports whether the app's config declares field itself, not

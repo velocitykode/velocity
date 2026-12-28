@@ -113,7 +113,8 @@ type Signer interface {
 }
 
 // Files is the app's file storage: one Store and its rules. Many goroutines
-// can use one at once.
+// can use one at once. On a nil Files, an app without a StorageDriver, every
+// call but Close fails with ErrNoDriver.
 type Files struct {
 	// store holds the bytes.
 	store Store
@@ -181,8 +182,13 @@ type Driver interface {
 	Open(ctx context.Context, cfg Config) (Store, error)
 }
 
-// ErrNoDriver means no driver is registered under Config.Driver.
+// ErrNoDriver means no driver is registered under Config.Driver, or the app
+// has no file storage.
 var ErrNoDriver = errors.New("storage: no driver")
+
+// errNoFiles is the ErrNoDriver of a nil Files, an app without a
+// StorageDriver.
+var errNoFiles = fmt.Errorf("%w: add StorageDriver to the config, set STORAGE_DRIVER and import the driver's package", ErrNoDriver)
 
 // drivers is the drivers Register keeps.
 var drivers = registry.New[Driver]("storage", "local", "memory", "s3")
@@ -245,7 +251,7 @@ func NewStore(cfg Config, s Store, links Signer) (*Files, error) {
 // Close closes the store New opened when it is an io.Closer, such as the
 // local driver's folder. A Store given to NewStore stays open.
 func (f *Files) Close() error {
-	if f.closer == nil {
+	if f == nil || f.closer == nil {
 		return nil
 	}
 
@@ -323,6 +329,10 @@ func media(typ string) string {
 // Put writes r under key and returns its Info. It streams; it does not
 // apply MaxSize or Types, which are for uploads.
 func (f *Files) Put(ctx context.Context, key string, r io.Reader) (Info, error) {
+	if f == nil {
+		return Info{}, errNoFiles
+	}
+
 	if err := CheckKey(key); err != nil {
 		return Info{}, err
 	}
@@ -368,6 +378,10 @@ func (c *counter) Read(p []byte) (int, error) {
 
 // Open returns the file under key for reading. The caller closes it.
 func (f *Files) Open(ctx context.Context, key string) (io.ReadSeekCloser, Info, error) {
+	if f == nil {
+		return nil, Info{}, errNoFiles
+	}
+
 	if err := CheckKey(key); err != nil {
 		return nil, Info{}, err
 	}
@@ -377,6 +391,10 @@ func (f *Files) Open(ctx context.Context, key string) (io.ReadSeekCloser, Info, 
 
 // Delete removes the file under key.
 func (f *Files) Delete(ctx context.Context, key string) error {
+	if f == nil {
+		return errNoFiles
+	}
+
 	if err := CheckKey(key); err != nil {
 		return err
 	}

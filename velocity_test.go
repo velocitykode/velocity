@@ -211,15 +211,14 @@ func TestNewNoDriver(t *testing.T) {
 	}
 }
 
-// TestNewDriverFields checks that New refuses a config without a driver
-// field, or with an empty one: there is no default driver.
+// TestNewDriverFields checks that New refuses a config with an empty driver
+// field: there is no default driver.
 func TestNewDriverFields(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		cfg  any
 		want string
 	}{
-		{"no fields", struct{}{}, "config: field CacheDriver: bad declaration: no field: add CacheDriver string `env:\"CACHE_DRIVER\"`\nconfig: field StorageDriver: bad declaration: no field: add StorageDriver string `env:\"STORAGE_DRIVER\"`"},
 		{"empty", struct {
 			CacheDriver     string `env:"APP_CACHE"`
 			StorageDriver   string
@@ -243,6 +242,80 @@ func TestNewDriverFields(t *testing.T) {
 	// An empty driver is a config.ErrRequired.
 	if _, err := New(t.Context(), struct{ CacheDriver, StorageDriver string }{}); !errors.Is(err, config.ErrRequired) {
 		t.Errorf("New with empty drivers = %v, want config.ErrRequired", err)
+	}
+}
+
+// TestNewNoDrivers checks that an app without driver fields starts, serves
+// and closes, that its cache and files say what to add, and that a driver
+// field in an embedded struct is still refused.
+func TestNewNoDrivers(t *testing.T) {
+	app, err := New(t.Context(), struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if app.Cache != nil || app.Files != nil {
+		t.Errorf("Cache %v, Files %v, want both nil", app.Cache, app.Files)
+	}
+
+	// A handler that uses either gets an error, not a panic.
+	app.Web.Handle("GET /cache", func(w http.ResponseWriter, r *http.Request) error {
+		return app.Cache.Space("x").Set(r.Context(), "k", nil, 0)
+	})
+	app.Web.Handle("GET /files", func(w http.ResponseWriter, r *http.Request) error { return app.Files.Serve(w, r, "k") })
+	for _, path := range []string{"/cache", "/files"} {
+		w := httptest.NewRecorder()
+		app.Web.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s = %d, want 500", path, w.Code)
+		}
+	}
+
+	if err := app.Close(); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+
+	// Only the config's own fields name a driver.
+	type Drivers struct{ CacheDriver, StorageDriver string }
+	if _, err := New(t.Context(), struct{ Drivers }{Drivers{"memory", "memory"}}); !errors.Is(err, config.ErrDeclaration) {
+		t.Errorf("New with embedded driver fields = %v, want config.ErrDeclaration", err)
+	}
+}
+
+// TestNewSettingWithoutDriver checks that New refuses a config that sets up
+// the cache or the files but names no driver, and says which field to add.
+func TestNewSettingWithoutDriver(t *testing.T) {
+	const (
+		cacheField   = "add CacheDriver string `env:\"CACHE_DRIVER\"`"
+		storageField = "add StorageDriver string `env:\"STORAGE_DRIVER\"`"
+	)
+	for _, tt := range []struct {
+		name, want string
+		cfg        any
+	}{
+		{"cache address", "config: field CacheDriver: bad declaration: CacheURL is set up but no driver is named: " + cacheField, struct{ CacheURL config.Secret }{}},
+		{"cache prefix", "config: field CacheDriver: bad declaration: CachePrefix is set up but no driver is named: " + cacheField, struct{ CachePrefix string }{"app"}},
+		{"cache ttl", "config: field CacheDriver: bad declaration: CacheTTL is set up but no driver is named: " + cacheField, struct{ CacheTTL time.Duration }{time.Hour}},
+		{"storage folder", "config: field StorageDriver: bad declaration: StorageDir is set up but no driver is named: " + storageField, struct{ StorageDir string }{"files"}},
+		{"storage bucket", "config: field StorageDriver: bad declaration: StorageBucket is set up but no driver is named: " + storageField, struct{ StorageBucket string }{"b"}},
+		{"both", "config: field CacheDriver: bad declaration: CachePrefix is set up but no driver is named: " + cacheField + "\nconfig: field StorageDriver: bad declaration: StorageDir is set up but no driver is named: " + storageField, struct{ CachePrefix, StorageDir string }{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := New(t.Context(), tt.cfg)
+			if err == nil || err.Error() != tt.want || !errors.Is(err, config.ErrDeclaration) {
+				t.Errorf("New = %v\nwant %s", err, tt.want)
+			}
+		})
+	}
+
+	// A field of the app's own that only starts like one is not a setting.
+	app, err := New(t.Context(), struct{ CacheSize, StorageRoom string }{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.Close(); err != nil {
+		t.Error(err)
 	}
 }
 
