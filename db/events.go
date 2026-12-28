@@ -18,6 +18,8 @@ type Statement struct {
 	// SELECT, WITH, VALUES, TABLE, SHOW or EXPLAIN and holds no word that
 	// changes data or schema, SELECT ... FOR UPDATE and nextval included. So
 	// put a column named like one, such as "copy", in double quotes.
+	// It is true too when the quotes can be read in more than one way,
+	// such as those of the SQLite name [a'].
 	// It reads the words, not what a function does: SELECT of a function
 	// that writes counts as a read. For a guarantee, make the database
 	// itself read-only, such as with a Postgres role that cannot write.
@@ -73,19 +75,19 @@ var cleaned sqltext.Cache
 // The db event points.
 var (
 	queryCheck      = probe.NewBefore[Statement]()
-	statementRan    = probe.NewAfter(func(e *StatementRan) { e.SQL = cleaned.Clean(e.SQL).Text })
-	statementFailed = probe.NewAfter(func(e *StatementFailed) { e.SQL = cleaned.Clean(e.SQL).Text })
+	statementRan    = probe.NewAfter(func(e *StatementRan) { e.SQL = cleaned.Clean(e.SQL, e.Engine).Text })
+	statementFailed = probe.NewAfter(func(e *StatementFailed) { e.SQL = cleaned.Clean(e.SQL, e.Engine).Text })
 	migrationCheck  = probe.NewBefore[MigrationFile]()
 	migrationRan    = probe.NewAfter[MigrationRan](nil)
 )
 
-// checkQuery runs the Statement listeners for query.
-func checkQuery(ctx context.Context, query string) error {
+// checkQuery runs the Statement listeners for query on q.
+func checkQuery(ctx context.Context, q Querier, query string) error {
 	if !queryCheck.On() {
 		return nil
 	}
 
-	return queryCheck.Check(ctx, Statement{SQL: query, Writes: cleaned.Clean(query).Writes})
+	return queryCheck.Check(ctx, Statement{SQL: query, Writes: cleaned.Clean(query, q.Engine().String()).Writes})
 }
 
 // ranQuery emits StatementRan or StatementFailed for query on q, which started at

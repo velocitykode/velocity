@@ -47,6 +47,7 @@ func TestTrace(t *testing.T) {
 
 	db.Exec(ctx, d, `INSERT INTO items (id, name) VALUES ($1, 'fixed')`, 7)
 	db.Query[int64](ctx, d, `SELECT id FROM items WHERE id > 3`)
+	db.Query[int64](ctx, d, `SELECT id AS [a'] FROM items WHERE name = 'fixed'`)
 	db.Query[int64](ctx, d, `SELECT nope FROM nowhere`)
 	db.Exec(ctx, d, `INSERT INTO nowhere VALUES (1)`)
 	sink.Finish(rec, 0, 0)
@@ -66,7 +67,7 @@ func TestTrace(t *testing.T) {
 		}
 	}
 
-	for _, want := range []string{"INSERT INTO items (id, name) VALUES ($1, ?)", "SELECT id FROM items WHERE id > ?"} {
+	for _, want := range []string{"INSERT INTO items (id, name) VALUES ($1, ?)", "SELECT id FROM items WHERE id > ?", "SELECT id AS ?"} {
 		found := false
 		for _, s := range texts {
 			found = found || s == want

@@ -25,7 +25,7 @@ func TestAttrLimits(t *testing.T) {
 	s := span.NewSink(1)
 	defer s.Close()
 	_, r := s.Start(t.Context(), span.Request, "", "")
-	b := &builder{sql: map[string]sqltext.Text{}}
+	b := &builder{sql: map[sqltext.Key]sqltext.Text{}}
 
 	// 200 pairs of an unfinished, failed app span keep 128 in all.
 	var args []any
@@ -78,7 +78,7 @@ func TestSQLLimit(t *testing.T) {
 	s := span.NewSink(1)
 	defer s.Close()
 	_, r := s.Start(t.Context(), span.Request, "", "")
-	b := &builder{sql: map[string]sqltext.Text{}}
+	b := &builder{sql: map[sqltext.Key]sqltext.Text{}}
 
 	q := "SELECT " + strings.Repeat("a, ", 3000) + "b FROM t"
 	sd := b.slot(r, 0, span.Slot{Parent: -1, Kind: span.DB, Name: q, Detail: "postgres", Done: true}, r.Base)
@@ -91,7 +91,7 @@ func TestSQLLimit(t *testing.T) {
 	}
 
 	// A statement of 8 KiB is kept.
-	b.cleanSQL(strings.Repeat("x", 8<<10))
+	b.cleanSQL(strings.Repeat("x", 8<<10), "sqlite")
 	if len(b.sql) != 1 {
 		t.Fatal("did not cache a statement of 8 KiB")
 	}

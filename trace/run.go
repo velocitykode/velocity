@@ -25,7 +25,7 @@ func (t *Tracer) run() {
 
 	// The goroutine's own state: the batch, the rate's tokens and the
 	// cleaned SQL.
-	b := &builder{sql: map[string]sqltext.Text{}}
+	b := &builder{sql: map[sqltext.Key]sqltext.Text{}}
 	bucket := newBucket(t.cfg.Rate, time.Now())
 	tick := time.NewTicker(drainEvery)
 	defer tick.Stop()
@@ -301,8 +301,8 @@ type builder struct {
 	batch
 	// first is when the batch's first trace came.
 	first time.Time
-	// sql holds the cleaned text of each statement seen.
-	sql map[string]sqltext.Text
+	// sql holds the cleaned text of each statement seen, by its engine too.
+	sql map[sqltext.Key]sqltext.Text
 }
 
 // add builds r's root and spans into the batch.
@@ -383,7 +383,7 @@ func (b *builder) slot(r *span.Recorder, i int32, s span.Slot, end time.Time) Sp
 
 	switch s.Kind {
 	case span.DB:
-		q := b.cleanSQL(s.Name)
+		q := b.cleanSQL(s.Name, s.Detail)
 		sd.Kind, sd.Name = Client, q.Op
 		sd.Attrs = append(sd.Attrs, slog.String("db.system.name", dbSystem(s.Detail)), slog.String("db.query.text", q.Text))
 	case span.Cache:

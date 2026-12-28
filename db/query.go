@@ -33,7 +33,7 @@ func Query[T any](ctx context.Context, q Querier, query constant, args ...any) (
 	}
 
 	// Let the Statement listeners stop it.
-	if err := checkQuery(ctx, string(query)); err != nil {
+	if err := checkQuery(ctx, q, string(query)); err != nil {
 		return nil, err
 	}
 
@@ -122,7 +122,7 @@ func Exec(ctx context.Context, q Querier, query constant, args ...any) (int64, e
 // it changed.
 func exec(ctx context.Context, q Querier, query string, args []any) (int64, error) {
 	// Let the Statement listeners stop it.
-	if err := checkQuery(ctx, query); err != nil {
+	if err := checkQuery(ctx, q, query); err != nil {
 		return 0, err
 	}
 

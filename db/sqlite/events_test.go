@@ -65,6 +65,7 @@ func TestEvents(t *testing.T) {
 
 	db.Exec(ctx, d, `INSERT INTO items (id, name) VALUES ($1, 'fixed')`, 7)
 	db.Query[int64](ctx, d, `SELECT id FROM items WHERE id > 3`)
+	db.Query[int64](ctx, d, `SELECT id AS [a'] FROM items WHERE name = 'fixed'`)
 	db.Query[int64](ctx, d, `SELECT nope FROM nowhere`)
 
 	readOnly = true

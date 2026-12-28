@@ -21,17 +21,17 @@ import (
 // TestSQLCache checks that the builder keeps each statement's text, up to
 // maxStatements.
 func TestSQLCache(t *testing.T) {
-	b := &builder{sql: map[string]sqltext.Text{}}
-	if b.cleanSQL("SELECT 1") != b.cleanSQL("SELECT 1") || len(b.sql) != 1 {
+	b := &builder{sql: map[sqltext.Key]sqltext.Text{}}
+	if b.cleanSQL("SELECT 1", "sqlite") != b.cleanSQL("SELECT 1", "sqlite") || len(b.sql) != 1 {
 		t.Fatal("statement not kept")
 	}
 
 	for i := range maxStatements {
-		b.sql[strings.Repeat("x", i+2)] = sqltext.Text{}
+		b.sql[sqltext.Key{SQL: strings.Repeat("x", i+2)}] = sqltext.Text{}
 	}
 
-	b.cleanSQL("SELECT 2")
-	if _, ok := b.sql["SELECT 2"]; ok || len(b.sql) != maxStatements+1 {
+	b.cleanSQL("SELECT 2", "sqlite")
+	if _, ok := b.sql[sqltext.Key{SQL: "SELECT 2", Engine: "sqlite"}]; ok || len(b.sql) != maxStatements+1 {
 		t.Fatalf("cache grew past its cap: %d", len(b.sql))
 	}
 }
