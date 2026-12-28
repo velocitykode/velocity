@@ -87,6 +87,22 @@ func secretTexts(t *testing.T) []string {
 		"a=1;token=Bearer HUSH",
 		"/ws#token=bearer HUSH",
 		"/ws?token=a,Bearer HUSH",
+		"Bearer Bearer HUSH",
+		"/ws?token=Bearer bearer HUSH",
+		// The same in a URL, which ends at the space.
+		"https://h/ws?authorization=Bearer HUSH",
+		"wss://h/ws?a=1&token=Bearer HUSH",
+		"https://h/?token=Bearer HUSH",
+		"https://h/?token=Bearer Bearer HUSH",
+		"https://h/?token=a,Bearer HUSH",
+		"get https://h/ failed: Bearer Bearer HUSH",
+		"https://h/#next=https://i/?token=Bearer HUSH",
+		"https://h/?next=/cb?token=Bearer HUSH",
+		"https://h/?next=%2Fcb%3Ftoken%3DBearer HUSH",
+		"https://h/#https://i/?authorization=Bearer HUSH",
+		`{"u":"https://h/#/r?a=1\u0026token=Bearer HUSH"}`,
+		"Bearer https://u:HUSH@h",
+		"https://h/?token=Bearer HUSHhttps://i/",
 		// JSON writes & as \u0026.
 		string(b),
 		`{"u":"https://h.example/?token=HUSH\u0026b=2"}`,
@@ -189,6 +205,8 @@ func TestHideRest(t *testing.T) {
 		"http://ada:x@users:8080/ada@x.example":              "http://%5Bsecret%5D@users:8080/ada@x.example",
 		"postgres://db.example:5432/app?password=a@b&user=u": "postgres://db.example:5432/app?password=%5Bsecret%5D&user=u",
 		"GET /ws?authorization=Bearer x":                     "GET /ws?authorization=Bearer [secret]",
+		"https://h/ws?authorization=Bearer x failed":         "https://h/ws?authorization=%5Bsecret%5D [secret] failed",
+		"Bearer https://u:x@h/a failed":                      "Bearer [secret]url://%5Bsecret%5D@h/a failed",
 		"GET /reset?a=1&token=x: 404":                        "GET /reset?a=1&token=%5Bsecret%5D 404",
 		`"https://h/?token=x\u0026b=2"`:                      `"https://h/?b=2\u0026token=%5Bsecret%5D"`,
 	} {
@@ -200,7 +218,7 @@ func TestHideRest(t *testing.T) {
 
 // TestLongText checks that no text of the log's 8 KiB takes long to mask.
 func TestLongText(t *testing.T) {
-	for _, piece := range []string{"w", "a=b&", "?token=x", "x://", "a://b:/", "a://b:c ", "a://b: @", `parse "a://b:c`, "://", "@", "a://b:1/?n=", `\u0026`, "https://u:p@h/?a=b ", "https://h/?n=https://"} {
+	for _, piece := range []string{"w", "a=b&", "?token=x", "x://", "a://b:/", "a://b:c ", "a://b: @", `parse "a://b:c`, "://", "@", "a://b:1/?n=", `\u0026`, "https://u:p@h/?a=b ", "https://h/?n=https://", "Bearer ", "?token=Bearer ", "https://h/?token=Bearer x ", "Bearer x://", "x=bearer "} {
 		s := strings.Repeat(piece, 8<<10/len(piece))
 		start := time.Now()
 		Text(s, 8<<10)

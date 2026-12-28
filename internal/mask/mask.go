@@ -55,7 +55,7 @@ func Text(s string, n int) string {
 // hide returns s with the secrets in its URLs and its bearer tokens masked,
 // inside depth URLs. cut reports whether the end of s was cut off.
 func hide(s string, depth int, cut bool) string {
-	return hideBearer(hideKeys(hideURL(hideUser(s, cut), depth)))
+	return hideBearer(hideKeys(hideURL(hideSpaced(hideUser(s, cut)), depth)))
 }
 
 // urlText finds the URLs in a text: a scheme, ://, then up to a space, a
@@ -242,8 +242,34 @@ func snake(key string) string {
 	return b.String()
 }
 
-// bearerText finds a bearer token in a text (RFC 6750, section 2.1).
-var bearerText = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
+// bearerText finds a bearer token in a text (RFC 6750, section 2.1). One that
+// ends in the word Bearer, as in Bearer Bearer x, goes on with the next word.
+// The word can follow an escape, such as %3D for =.
+var bearerText = regexp.MustCompile(`(?i)(\b|%[0-9a-f]{2})bearer(?:\s+[A-Za-z0-9._~+/=-]*\bbearer)*\s+[A-Za-z0-9._~+/=-]+`)
+
+// anyScheme stands for the scheme of a URL that was masked with a token.
+const anyScheme = "url"
+
+// hideSpaced returns s with each bearer token in it masked. It goes before
+// hideURL, since a URL ends at the space before the token. A token that runs
+// into a URL leaves it a scheme, so hideURL finds the URL.
+func hideSpaced(s string) string {
+	if !strings.Contains(s, "://") || !strings.Contains(strings.ToLower(s), "bearer") {
+		return s
+	}
+
+	var b strings.Builder
+	done := 0
+	for _, m := range bearerText.FindAllStringSubmatchIndex(s, -1) {
+		b.WriteString(s[done:m[3]] + "Bearer " + Mark)
+		done = m[1]
+		if strings.HasPrefix(s[done:], "://") {
+			b.WriteString(anyScheme)
+		}
+	}
+
+	return b.String() + s[done:]
+}
 
 // hideBearer returns s with each bearer token in it masked.
 func hideBearer(s string) string {
@@ -251,7 +277,7 @@ func hideBearer(s string) string {
 		return s
 	}
 
-	return bearerText.ReplaceAllString(s, "Bearer "+Mark)
+	return bearerText.ReplaceAllString(s, "${1}Bearer "+Mark)
 }
 
 // keyText finds the key of each key=value pair of a query or a fragment, also
@@ -261,8 +287,8 @@ var keyText = regexp.MustCompile(`(?:[?&#;]|\\u0026)([A-Za-z0-9_.%\[\]-]{1,64})=
 // bearerEnd is the word Bearer at the end of a value, and bearerNext the token
 // or the Mark after it.
 var (
-	bearerEnd  = regexp.MustCompile(`(?i)\bbearer$`)
-	bearerNext = regexp.MustCompile(`^\s+([A-Za-z0-9._~+/=-]+|\[secret\])`)
+	bearerEnd  = regexp.MustCompile(`(?i)(?:\b|%[0-9a-f]{2})bearer$`)
+	bearerNext = regexp.MustCompile(`(?i)^(?:\s+[A-Za-z0-9._~+/=-]*\bbearer)*\s+([A-Za-z0-9._~+/=-]+|\[secret\])`)
 )
 
 // keyValues returns where the value of each secret key of a query in s is,
