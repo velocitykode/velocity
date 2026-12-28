@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/jackc/pgx/v5 v5.14.0
-	go.vel.build/velocity v0.96.3-0.20261228102702-00306488ee4c
+	go.vel.build/velocity v0.96.3-0.20261228142808-ab2b7cf2aaf3
 )
 
 require (
