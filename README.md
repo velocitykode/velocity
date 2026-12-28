@@ -5,7 +5,7 @@ Velocity is a Go web framework. `velocity.New` starts the core services
 from the app's config struct, and `App.Run` serves or runs a command.
 
 ```
-go get go.vel.build/velocity
+go get go.vel.build/velocity@main
 ```
 
 The module needs Go 1.27 or later.
@@ -18,7 +18,7 @@ in its `drivers.go`. Most drivers are packages inside this module, such as
 `storage/local`, `storage/memory` and `ratelimit/memory`.
 
 Three drivers pull in third-party modules, so each is a module of its own and
-needs its own `go get`:
+needs its own `go get`, at `@main` too:
 
 | Module | What it is |
 |---|---|
