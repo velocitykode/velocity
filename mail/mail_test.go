@@ -435,7 +435,7 @@ func TestFrom(t *testing.T) {
 // TestConfig checks the settings Open and NewStore refuse, all at once.
 func TestConfig(t *testing.T) {
 	app, _ := newApp(t)
-	cfg := mail.Config{Driver: "memory", From: "not an address", URL: config.Secret("smtp://u:secret@h")}
+	cfg := mail.Config{Driver: "memory", From: "not an address", URL: config.NewSecret("smtp://u:secret@h")}
 	_, err := mail.Open(t.Context(), with(t, app, cfg))
 	for _, field := range []string{"From", "Timeout", "DialTimeout", "MaxSize", "MaxRecipients"} {
 		if err == nil || !strings.Contains(err.Error(), field) {
@@ -631,7 +631,7 @@ func TestSpan(t *testing.T) {
 	tr, spans := testkit.Tracer(t)
 	app, _ := newApp(t)
 	cfg := testConfig()
-	cfg.URL = "smtps://user:secret@smtp.shop.example:465"
+	cfg.URL = config.NewSecret("smtps://user:secret@smtp.shop.example:465")
 	refused := &mail.ReplyError{Stage: "rcpt", Code: 550, Rcpt: 0}
 	m, err := mail.NewStore(with(t, app, cfg), broken{err: refused})
 	if err != nil {

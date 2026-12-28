@@ -14,7 +14,7 @@ import (
 // BenchmarkDerive measures the per-call key setup Encrypt and Decrypt do:
 // HKDF, the AES key schedule and the GCM setup.
 func BenchmarkDerive(b *testing.B) {
-	k, err := New(Config{Key: config.Secret(NewKey())})
+	k, err := New(Config{Key: config.NewSecret(NewKey())})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func BenchmarkDerive(b *testing.B) {
 // key never meets, fails New, Encrypt and Decrypt cleanly.
 func TestCryptoErrors(t *testing.T) {
 	boom := errors.New("boom")
-	cfg := Config{Key: config.Secret(NewKey())}
+	cfg := Config{Key: config.NewSecret(NewKey())}
 
 	// A failed extract fails New with ErrKey.
 	t.Cleanup(func() { extract, expand, newBlock = hkdf.Extract[hash.Hash], hkdf.Expand[hash.Hash], aes.NewCipher })

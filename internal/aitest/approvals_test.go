@@ -131,7 +131,7 @@ func (c stubConn) ExecContext(_ context.Context, query string, _ []driver.NamedV
 func stub(t testing.TB, scheme, fail string) *db.DB {
 	t.Helper()
 	cfg := db.DefaultConfig()
-	cfg.URL = config.Secret(scheme + "://" + fail)
+	cfg.URL = config.NewSecret(scheme + "://" + fail)
 	d, err := dbhook.Open.(func(context.Context, db.Config) (*db.DB, error))(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)

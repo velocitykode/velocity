@@ -48,6 +48,7 @@ import (
 	"strings"
 	"time"
 
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/mail"
 )
 
@@ -81,7 +82,7 @@ func (driver) Name() string { return "smtp" }
 // connection.
 func (driver) Open(_ context.Context, cfg mail.Config) (mail.Store, error) {
 	// Read the URL.
-	u, err := url.Parse(string(cfg.URL))
+	u, err := url.Parse(cfg.URL.Reveal())
 	if err != nil {
 		return nil, errors.New("URL does not parse")
 	}
@@ -104,7 +105,8 @@ func (driver) Open(_ context.Context, cfg mail.Config) (mail.Store, error) {
 	s.addr = net.JoinHostPort(s.host, port)
 	if u.User != nil {
 		s.user = u.User.Username()
-		s.password, _ = u.User.Password()
+		password, _ := u.User.Password()
+		s.password = config.NewSecret(password)
 	}
 
 	// Plain text is allowed only to a loopback host, with no password.
@@ -147,7 +149,8 @@ type store struct {
 	// plainOK allows a server with no STARTTLS: loopback, no user.
 	plainOK bool
 	// user and password log in when user is set.
-	user, password string
+	user     string
+	password config.Secret
 	// hello is the EHLO name.
 	hello string
 	// tls is the TLS settings.
@@ -275,7 +278,7 @@ func (s *store) auth(c *smtp.Client) error {
 	mechs := strings.Fields(strings.ToUpper(offered))
 	switch {
 	case slices.Contains(mechs, "PLAIN"):
-		return c.Auth(smtp.PlainAuth("", s.user, s.password, s.host))
+		return c.Auth(smtp.PlainAuth("", s.user, s.password.Reveal(), s.host))
 	case slices.Contains(mechs, "LOGIN"):
 		return c.Auth(loginAuth{user: s.user, password: s.password, host: s.host})
 	}
@@ -326,7 +329,8 @@ func (c *capped) Read(p []byte) (int, error) {
 // a connection without TLS.
 type loginAuth struct {
 	// user and password log in; host must be the server's name.
-	user, password, host string
+	user, host string
+	password   config.Secret
 }
 
 // Start begins LOGIN on a TLS connection to host.
@@ -352,7 +356,7 @@ func (a loginAuth) Next(from []byte, more bool) ([]byte, error) {
 	case "username:":
 		return []byte(a.user), nil
 	case "password:":
-		return []byte(a.password), nil
+		return []byte(a.password.Reveal()), nil
 	}
 
 	return nil, errors.New("unexpected LOGIN challenge")

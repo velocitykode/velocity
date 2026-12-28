@@ -23,7 +23,7 @@ func open(b *testing.B, driver string) *cache.Space {
 			b.Skip("CACHE_TEST_REDIS is not set")
 		}
 
-		cfg.URL = config.Secret("redis://" + addr)
+		cfg.URL = config.NewSecret("redis://" + addr)
 	}
 
 	c, err := cache.New(b.Context(), cfg)

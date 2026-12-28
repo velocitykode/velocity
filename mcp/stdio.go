@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/internal/probe"
 	"go.vel.build/velocity/web"
 )
@@ -48,8 +49,8 @@ func (s *Server) stdioWrap(mw []web.Middleware) func(context.Context, message, f
 
 		// Run it through mw as a POST /mcp with the token.
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/mcp", http.NoBody)
-		if s.cfg.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+string(s.cfg.Token))
+		if s.cfg.Token != (config.Secret{}) {
+			req.Header.Set("Authorization", "Bearer "+s.cfg.Token.Reveal())
 		}
 
 		var reply message

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	velocity "go.vel.build/velocity"
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/internal/aihook"
 	"go.vel.build/velocity/internal/apptest"
 	"go.vel.build/velocity/problem"
@@ -46,8 +47,8 @@ func TestOpen(t *testing.T) {
 	}
 
 	// WithKey copies; Close closes the provider.
-	k := c.WithKey("tenant")
-	if k.cfg.Key != "tenant" || c.cfg.Key != "" || k.p != c.p {
+	k := c.WithKey(config.NewSecret("tenant"))
+	if k.cfg.Key.Reveal() != "tenant" || c.cfg.Key.Reveal() != "" || k.p != c.p {
 		t.Fatal("WithKey changed the client")
 	}
 

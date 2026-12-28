@@ -11,6 +11,7 @@ import (
 	"go.vel.build/velocity/auth"
 	authsession "go.vel.build/velocity/auth/session"
 	"go.vel.build/velocity/auth/token"
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/internal/authctx"
 	"go.vel.build/velocity/internal/testkit"
 	"go.vel.build/velocity/web"
@@ -88,7 +89,7 @@ func hitLine(t *testing.T, buf *bytes.Buffer) map[string]any {
 // TestCallerPlain checks a plain driver's user is a user caller, via its
 // challenge, on the request and on each log line.
 func TestCallerPlain(t *testing.T) {
-	r, buf := callerApp(t, token.New("s3cret-0123456789abcdef0123456789abcdef", "api"))
+	r, buf := callerApp(t, token.New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "api"))
 
 	var got seen
 	webtest.New(t, r).Bearer("s3cret-0123456789abcdef0123456789abcdef").Get("/who").Status(http.StatusOK).JSON(&got)
@@ -217,8 +218,8 @@ func TestFirstMiddleware(t *testing.T) {
 	var rejected testkit.Got[auth.TokenRejected]
 	stop := testkit.Events(t, rejected.Listener())
 
-	r, _ := callerApp(t, auth.First(token.New("one-0123456789abcdef0123456789abcdef", "a"), token.New("two-0123456789abcdef0123456789abcdef", "b")))
-	r.Handle("GET /need", whoHandler, auth.Middleware(auth.First(token.New("one-0123456789abcdef0123456789abcdef", "a"), token.New("two-0123456789abcdef0123456789abcdef", "b"))), auth.Required)
+	r, _ := callerApp(t, auth.First(token.New(config.NewSecret("one-0123456789abcdef0123456789abcdef"), "a"), token.New(config.NewSecret("two-0123456789abcdef0123456789abcdef"), "b")))
+	r.Handle("GET /need", whoHandler, auth.Middleware(auth.First(token.New(config.NewSecret("one-0123456789abcdef0123456789abcdef"), "a"), token.New(config.NewSecret("two-0123456789abcdef0123456789abcdef"), "b"))), auth.Required)
 	r.Handle("GET /fail", whoHandler, auth.Middleware(auth.First(plain{err: errors.New("down")})))
 
 	var got seen
@@ -261,7 +262,7 @@ func TestCallerContext(t *testing.T) {
 		}
 
 		return nil
-	}, auth.Middleware(token.New("s3cret-0123456789abcdef0123456789abcdef", "api")))
+	}, auth.Middleware(token.New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "api")))
 
 	webtest.New(t, r).Bearer("s3cret-0123456789abcdef0123456789abcdef").Get("/ctx").Status(http.StatusOK)
 }
@@ -277,7 +278,7 @@ func TestCallerNested(t *testing.T) {
 		return nil
 	}
 
-	same := auth.Middleware(token.New("s3cret-0123456789abcdef0123456789abcdef", "api"))
+	same := auth.Middleware(token.New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "api"))
 	r.Handle("GET /same", hit, same, same)
 	r.Handle("GET /other", hit, same, auth.Middleware(plain{user: "u9"}))
 

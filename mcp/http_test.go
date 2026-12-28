@@ -127,7 +127,7 @@ func httpServer(t *testing.T, fields map[string]any, opts ...Option) (*Server, *
 		t.Fatal(err)
 	}
 
-	r.Handle("POST /mcp", s.Handler(), auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "u1")), auth.Required)
+	r.Handle("POST /mcp", s.Handler(), auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "u1")), auth.Required)
 
 	return s, r
 }
@@ -465,7 +465,7 @@ func TestOpenRouterOrigins(t *testing.T) {
 	// Origins set on the app's router before Open are trusted; a change
 	// after Open is not seen.
 	lg, _ := log.NewWriter(log.Config{Format: "text", Level: "debug"}, io.Discard)
-	app := apptest.New(t, lg, map[string]any{"MCPRate": 0, "AppKey": config.Secret(crypt.NewKey())})
+	app := apptest.New(t, lg, map[string]any{"MCPRate": 0, "AppKey": config.NewSecret(crypt.NewKey())})
 	app.Web.Origins(web.Origins{Trusted: []string{trustedOrigin}})
 	s, err := Open(t.Context(), app)
 	if err != nil {

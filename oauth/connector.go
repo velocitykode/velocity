@@ -705,7 +705,7 @@ func (c *Connector) secretFor(ctx context.Context, issuer, id string) (config.Se
 	// A registration's, sealed.
 	rows, err := db.Query[registrationRow](ctx, c.d, `SELECT client_id, secret FROM oauth_registrations WHERE issuer = $1 AND client_id = $2`, issuer, id)
 	if err != nil {
-		return "", fmt.Errorf("oauth: find registration: %w", err)
+		return config.Secret{}, fmt.Errorf("oauth: find registration: %w", err)
 	}
 
 	var secret string
@@ -713,7 +713,7 @@ func (c *Connector) secretFor(ctx context.Context, issuer, id string) (config.Se
 		unsealJSON(c.sealer, purposeRegistration, *rows[0].Secret, &secret)
 	}
 
-	return config.Secret(secret), nil
+	return config.NewSecret(secret), nil
 }
 
 // Finish handles the redirect back for owner: state, iss (RFC 9207), code
@@ -827,15 +827,15 @@ func (e *tokenRefused) Error() string {
 func (c *Connector) post(ctx context.Context, endpoint string, form url.Values, id string, secret config.Secret) (*http.Response, context.CancelFunc, error) {
 	// Name the client.
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
-	if secret == "" {
+	if secret == (config.Secret{}) {
 		form.Set("client_id", id)
 	}
 
 	req, _ := http.NewRequestWithContext(noredirect.With(fctx), http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	if secret != "" {
-		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(string(secret)))
+	if secret != (config.Secret{}) {
+		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret.Reveal()))
 	}
 
 	// Send it.

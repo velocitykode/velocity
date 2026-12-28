@@ -92,7 +92,7 @@ func TestMigrationsCLI(t *testing.T) {
 		SessionDriver string
 		AppKey        config.Secret
 		DBURL         config.Secret
-	}{[]string{"file"}, logFile, "memory", "local", "cookie", config.Secret(crypt.NewKey()), config.Secret(url)}
+	}{[]string{"file"}, logFile, "memory", "local", "cookie", config.NewSecret(crypt.NewKey()), config.NewSecret(url)}
 
 	// db migrate runs each file and logs it.
 	app, err := velocity.New(ctx, cfg)
@@ -145,7 +145,7 @@ func TestMigrationsCLI(t *testing.T) {
 		CacheDriver, StorageDriver string
 		DBURL                      config.Secret
 		DBMigrations               string
-	}{"memory", "local", config.Secret(url), "no/such/folder"}
+	}{"memory", "local", config.NewSecret(url), "no/such/folder"}
 	app, err = velocity.New(ctx, other)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestMigrationsCLI(t *testing.T) {
 	}
 
 	// A scheme no driver opens is refused when the app starts.
-	cfg.DBURL = "mysql://x"
+	cfg.DBURL = config.NewSecret("mysql://x")
 	if _, err := velocity.New(ctx, cfg); !errors.Is(err, db.ErrNoDriver) {
 		t.Errorf("New: %v, want ErrNoDriver", err)
 	}

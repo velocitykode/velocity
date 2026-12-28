@@ -181,8 +181,8 @@ type env struct {
 // fields are the app fields of every env.
 func fields() map[string]any {
 	return map[string]any{
-		"RateLimitDriver": "memory", "AppKey": config.Secret(crypt.NewKey()),
-		"OAuthIssuerURL": iss, "OAuthIssuerKeys": []config.Secret{config.Secret(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))},
+		"RateLimitDriver": "memory", "AppKey": config.NewSecret(crypt.NewKey()),
+		"OAuthIssuerURL": iss, "OAuthIssuerKeys": []config.Secret{config.NewSecret(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))},
 		"OAuthIssuerResources": []string{mcpURL}, "OAuthIssuerScopes": []string{"apps:read", "apps:write"},
 		"OAuthResourceURL": mcpURL, "OAuthResourceIssuer": iss,
 	}
@@ -264,7 +264,7 @@ func (s *suite) migrated(t testing.TB) *db.DB {
 func (s *suite) openDB(t testing.TB, url string) *db.DB {
 	t.Helper()
 	dbs := db.DefaultConfig()
-	dbs.URL = config.Secret(url)
+	dbs.URL = config.NewSecret(url)
 	d, err := dbhook.Open.(func(context.Context, db.Config) (*db.DB, error))(t.Context(), dbs)
 	if err != nil {
 		t.Fatal(err)
@@ -286,7 +286,7 @@ func command(t testing.TB, url string, args ...string) error {
 		StorageDriver string
 		StorageDir    string
 		DBURL         config.Secret
-	}{[]string{"file"}, filepath.Join(t.TempDir(), "app.log"), "memory", "local", t.TempDir(), config.Secret(url)}
+	}{[]string{"file"}, filepath.Join(t.TempDir(), "app.log"), "memory", "local", t.TempDir(), config.NewSecret(url)}
 
 	app, err := velocity.New(t.Context(), cfg)
 	if err != nil {
@@ -1552,7 +1552,7 @@ func (s *suite) testDelegated(t T) {
 	e := s.setup(t, nil)
 	e.client(t, "cli", false)
 	router := testkit.Router(t)
-	who := auth.Middleware(auth.First(signedIn{"u1-secret": "u1"}, keyUser{}, token.New("shared-0123456789abcdef0123456789abcdef", "u1")))
+	who := auth.Middleware(auth.First(signedIn{"u1-secret": "u1"}, keyUser{}, token.New(config.NewSecret("shared-0123456789abcdef0123456789abcdef"), "u1")))
 	e.svc.Issuer.Mount(router, func(w http.ResponseWriter, r *http.Request) error {
 		e.consent, _ = oauth.ConsentOf(r)
 		return nil

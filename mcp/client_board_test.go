@@ -206,7 +206,7 @@ func TestRedirectsRefused(t *testing.T) {
 			tr := Handler(redirect(code)).(*httpTransport)
 			tr.bind(binding{url: testURL, cfg: DefaultClientConfig()})
 			var err error
-			for _, e := range tr.Send(t.Context(), Outgoing{Method: method, Token: "tok-0123456789abcdef0123456789abcdef"}) {
+			for _, e := range tr.Send(t.Context(), Outgoing{Method: method, Token: config.NewSecret("tok-0123456789abcdef0123456789abcdef")}) {
 				err = e
 			}
 
@@ -330,7 +330,9 @@ type consentSecond struct{ refused atomic.Int32 }
 
 func (s *consentSecond) Resource() string { return testURL }
 
-func (s *consentSecond) Token(context.Context) (config.Secret, error) { return "t", nil }
+func (s *consentSecond) Token(context.Context) (config.Secret, error) {
+	return config.NewSecret("t"), nil
+}
 
 func (s *consentSecond) Refused(_ context.Context, _ config.Secret, resp *http.Response) error {
 	if s.refused.Add(1) == 1 {
@@ -529,7 +531,7 @@ func TestSharedRecheck(t *testing.T) {
 
 	// A wrong audience fails Connect before any client opens.
 	_, _, open := clientApp(t, map[string]any{"MCPClientPrivate": []string{"127.0.0.1:8080"}})
-	if _, err := open("http://127.0.0.1:8080/mcp", Token(oauth.Static("https://elsewhere.test", "t"))); !errors.Is(err, oauth.ErrAudience) {
+	if _, err := open("http://127.0.0.1:8080/mcp", Token(oauth.Static("https://elsewhere.test", config.NewSecret("t")))); !errors.Is(err, oauth.ErrAudience) {
 		t.Fatalf("audience = %v", err)
 	}
 }
@@ -698,10 +700,10 @@ func (s flipSource) Resource() string { return testURL }
 
 func (s flipSource) Token(context.Context) (config.Secret, error) {
 	if s.fail.Load() {
-		return "", errors.New("token store down")
+		return config.Secret{}, errors.New("token store down")
 	}
 
-	return "t1", nil
+	return config.NewSecret("t1"), nil
 }
 
 func (s flipSource) Refused(context.Context, config.Secret, *http.Response) error { return nil }
@@ -725,7 +727,7 @@ func TestRelistTokenError(t *testing.T) {
 		t.Fatalf("call = %v, listed %d", err, f.count("tools/list"))
 	}
 
-	if _, ok := c.sh.cache.get(tokenKey("") + "\x00tools/list"); ok {
+	if _, ok := c.sh.cache.get(tokenKey(config.Secret{}) + "\x00tools/list"); ok {
 		t.Fatal("a list was kept under the anonymous key")
 	}
 }

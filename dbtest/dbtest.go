@@ -29,6 +29,7 @@ import (
 	"io/fs"
 	"testing"
 
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/db"
 	"go.vel.build/velocity/internal/dbhook"
 )
@@ -42,7 +43,7 @@ func New(t testing.TB, fsys fs.FS) *db.DB {
 	// Open a new memory database. Without the driver, Open's error names
 	// the import.
 	cfg := db.DefaultConfig()
-	cfg.URL = "sqlite://:memory:"
+	cfg.URL = config.NewSecret("sqlite://:memory:")
 	open := dbhook.Open.(func(context.Context, db.Config) (*db.DB, error))
 	d, err := open(t.Context(), cfg)
 	if err != nil {

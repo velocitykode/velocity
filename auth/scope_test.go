@@ -8,6 +8,7 @@ import (
 
 	"go.vel.build/velocity/auth"
 	"go.vel.build/velocity/auth/token"
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/internal/authctx"
 	"go.vel.build/velocity/internal/testkit"
 	"go.vel.build/velocity/problem"
@@ -47,7 +48,7 @@ func TestNeedFailsClosed(t *testing.T) {
 
 	// A static token, a JWT and a plain driver such as the session's set no
 	// scopes: they hold none.
-	tok := token.New("s3cret-0123456789abcdef0123456789abcdef", "svc")
+	tok := token.New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "svc")
 	webtest.New(t, needRoutes(t, tok)).Bearer("s3cret-0123456789abcdef0123456789abcdef").Get("/read").Status(http.StatusForbidden).HeaderIs("WWW-Authenticate", `Bearer error="insufficient_scope", scope="apps:read"`)
 
 	j := appJWT(t)

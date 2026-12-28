@@ -46,11 +46,12 @@ func New(secret config.Secret, user string) *Driver {
 		panic("token: New with an empty user")
 	}
 
-	if secret != "" && len(secret) < minSecret {
+	text := secret.Reveal()
+	if text != "" && len(text) < minSecret {
 		panic("token: secret must be at least 32 bytes")
 	}
 
-	return &Driver{sum: sha256.Sum256([]byte(secret)), user: user, empty: secret == ""}
+	return &Driver{sum: sha256.Sum256([]byte(text)), user: user, empty: text == ""}
 }
 
 // Challenge returns Bearer (RFC 6750, section 3).

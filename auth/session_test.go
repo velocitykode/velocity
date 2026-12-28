@@ -26,7 +26,7 @@ import (
 func newManager(t *testing.T, driver string) *session.Manager {
 	t.Helper()
 
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		t.Fatal(err)
 	}

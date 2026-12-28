@@ -97,7 +97,7 @@ func (p *provider) Send(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 		}
 
 		// Send it, and read its chunks until [DONE].
-		c := p.call("/chat/completions", body, string(req.Key))
+		c := p.call("/chat/completions", body, req.Key.Reveal())
 		c.MaxEvent, c.MaxStream, c.Progress = maxEvent, int64(req.MaxTokens)*512+1<<20, progress
 		r := &reader{max: req.MaxTokens * 32, maxCalls: 2 * p.cfg.MaxToolCalls, calls: map[int]*fragment{}, header: c.Header}
 		for e, err := range aiwire.Events(ctx, c) {
@@ -525,7 +525,7 @@ type embedReply struct {
 // Embed makes one embeddings request. OpenAI takes no purpose.
 func (p *provider) Embed(ctx context.Context, req ai.EmbedRequest) ([]db.Vector, ai.Usage, error) {
 	// Send it; it does not stream.
-	c := p.call("/embeddings", embedBody{Model: req.Model, Input: req.Inputs, Dimensions: req.Dims, EncodingFormat: "float"}, string(req.Key))
+	c := p.call("/embeddings", embedBody{Model: req.Model, Input: req.Inputs, Dimensions: req.Dims, EncodingFormat: "float"}, req.Key.Reveal())
 	c.MaxStream = 64 << 20
 	r, err := aiwire.JSON[embedReply](ctx, c)
 	if err != nil {

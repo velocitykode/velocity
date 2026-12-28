@@ -24,7 +24,7 @@ import (
 func app() (*web.Router, *page.Engine) {
 	// ex:wire
 	// Make the keyring from the app key.
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		panic(err)
 	}
@@ -105,7 +105,7 @@ func ExampleDefaultConfig() {
 	fmt.Println(cfg.Driver, cfg.Dir)
 
 	// A driver nobody imported is an error that lists the imported ones.
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		panic(err)
 	}

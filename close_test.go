@@ -40,7 +40,7 @@ func TestCloseOrder(t *testing.T) {
 		CacheDriver, StorageDriver, StorageDir string
 		TraceEndpoint                          string
 		DBURL                                  config.Secret
-	}{"memory", "local", t.TempDir(), "http://127.0.0.1:1", "test-close://x"}
+	}{"memory", "local", t.TempDir(), "http://127.0.0.1:1", config.NewSecret("test-close://x")}
 	a, err := New(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)

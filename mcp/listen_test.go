@@ -201,8 +201,8 @@ func runStdio(t *testing.T, s *Server, in string, mw ...web.Middleware) string {
 }
 
 func TestStdio(t *testing.T) {
-	keyed := auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "u1"))
-	s, logs := newServer(t, map[string]any{"MCPToken": config.Secret("tok-0123456789abcdef0123456789abcdef")})
+	keyed := auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "u1"))
+	s, logs := newServer(t, map[string]any{"MCPToken": config.NewSecret("tok-0123456789abcdef0123456789abcdef")})
 	if err := s.Tools(whoami); err != nil {
 		t.Fatal(err)
 	}

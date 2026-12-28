@@ -14,7 +14,7 @@ import (
 // redisConfig returns the default config for the redis server at url.
 func redisConfig(url string) cache.Config {
 	cfg := cache.DefaultConfig()
-	cfg.Driver, cfg.URL = "redis", config.Secret(url)
+	cfg.Driver, cfg.URL = "redis", config.NewSecret(url)
 
 	return cfg
 }
@@ -45,7 +45,7 @@ func TestConformance(t *testing.T) {
 // openRedis returns a store for url, closed when the test ends.
 func openRedis(t testing.TB, url string) *store {
 	t.Helper()
-	r, err := newStore(url)
+	r, err := newStore(config.NewSecret(url))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -319,8 +319,8 @@ func (t *httpTransport) post(ctx context.Context, o Outgoing, id jsontext.Value)
 	h := req.Header
 	h.Set("Content-Type", "application/json")
 	h.Set("Accept", "application/json, text/event-stream")
-	if o.Token != "" {
-		h.Set("Authorization", "Bearer "+string(o.Token))
+	if o.Token != (config.Secret{}) {
+		h.Set("Authorization", "Bearer "+o.Token.Reveal())
 	}
 
 	if o.Session != "" {
@@ -461,8 +461,8 @@ func (t *httpTransport) answerer(o Outgoing, id jsontext.Value) func(ctx context
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set(headerVersion, o.legacy)
 		req.Header.Set("Mcp-Session-Id", o.Session)
-		if o.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+string(o.Token))
+		if o.Token != (config.Secret{}) {
+			req.Header.Set("Authorization", "Bearer "+o.Token.Reveal())
 		}
 
 		resp, err := t.client.Do(req)

@@ -199,7 +199,7 @@ func appOn(t testing.TB, l *log.Logger, cfg queue.Config, d *db.DB) *velocity.Ap
 func (s *suite) openDB(t testing.TB, url string) *db.DB {
 	t.Helper()
 	dbs := db.DefaultConfig()
-	dbs.URL = config.Secret(url)
+	dbs.URL = config.NewSecret(url)
 	d, err := dbhook.Open.(func(context.Context, db.Config) (*db.DB, error))(t.Context(), dbs)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func commandCtx(ctx context.Context, t testing.TB, url string, handle func(w *qu
 func commandWith(ctx context.Context, t testing.TB, url string, qcfg queue.Config, handle func(w *queue.Workers, d *db.DB), args ...string) (string, error) {
 	t.Helper()
 	logFile := filepath.Join(t.TempDir(), "app.log")
-	app := apptest.New(t, nil, map[string]any{"LogStack": []string{"file"}, "LogFile": logFile, "DBURL": config.Secret(url)}, apptest.Fields("Queue", qcfg))
+	app := apptest.New(t, nil, map[string]any{"LogStack": []string{"file"}, "LogFile": logFile, "DBURL": config.NewSecret(url)}, apptest.Fields("Queue", qcfg))
 	if handle == nil {
 		handle = func(*queue.Workers, *db.DB) {}
 	}

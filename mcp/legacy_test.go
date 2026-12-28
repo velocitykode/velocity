@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/oauth"
 )
 
@@ -149,7 +150,7 @@ func TestLegacyClient(t *testing.T) {
 
 func TestLegacySessions(t *testing.T) {
 	o := newOldServer("404")
-	c := connectTo(t, o, Configure(func(cfg *ClientConfig) { cfg.MaxSessions = 1 }), Token(oauth.Static(testURL, "a")))
+	c := connectTo(t, o, Configure(func(cfg *ClientConfig) { cfg.MaxSessions = 1 }), Token(oauth.Static(testURL, config.NewSecret("a"))))
 	ctx := t.Context()
 	if _, err := c.Tools(ctx); err != nil {
 		t.Fatal(err)
@@ -157,7 +158,7 @@ func TestLegacySessions(t *testing.T) {
 
 	// Another credential has its own session; the first, pushed out, is
 	// ended with a DELETE.
-	b, _ := c.WithToken(oauth.Static(testURL, "b"))
+	b, _ := c.WithToken(oauth.Static(testURL, config.NewSecret("b")))
 	if _, err := b.Tools(ctx); err != nil {
 		t.Fatal(err)
 	}

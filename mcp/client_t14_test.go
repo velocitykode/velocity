@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"go.vel.build/velocity/config"
 )
 
 func TestDiscoverKeyedByUsedToken(t *testing.T) {
@@ -33,9 +35,9 @@ func TestDiscoverKeyedByUsedToken(t *testing.T) {
 	}
 
 	// The answer is kept under t2, the token it came with, and no other.
-	_, two := c.sh.cache.get(tokenKey("t2") + "\x00server/discover")
-	_, one := c.sh.cache.get(tokenKey("t1") + "\x00server/discover")
-	_, three := c.sh.cache.get(tokenKey("t3") + "\x00server/discover")
+	_, two := c.sh.cache.get(tokenKey(config.NewSecret("t2")) + "\x00server/discover")
+	_, one := c.sh.cache.get(tokenKey(config.NewSecret("t1")) + "\x00server/discover")
+	_, three := c.sh.cache.get(tokenKey(config.NewSecret("t3")) + "\x00server/discover")
 	if !two || one || three {
 		t.Fatalf("kept under t1 %v, t2 %v, t3 %v", one, two, three)
 	}

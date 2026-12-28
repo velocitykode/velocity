@@ -89,8 +89,8 @@ func remote(t *testing.T, fields map[string]any, mw ...web.Middleware) (*Server,
 }
 
 func TestClientModern(t *testing.T) {
-	_, h := remote(t, nil, auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "user-acme")), auth.Required)
-	c := connectTo(t, h, Token(oauth.Static(testURL, "tok-0123456789abcdef0123456789abcdef")))
+	_, h := remote(t, nil, auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "user-acme")), auth.Required)
+	c := connectTo(t, h, Token(oauth.Static(testURL, config.NewSecret("tok-0123456789abcdef0123456789abcdef"))))
 	ctx := t.Context()
 
 	// Discover: the version, the server and its caps.
@@ -348,7 +348,7 @@ func TestClientLists(t *testing.T) {
 			replyJSON(w, r.ID, map[string]any{"tools": []any{map[string]any{"name": "b"}}})
 		}
 
-		c := connectTo(t, f, SharePublic(), Token(oauth.Static(testURL, "t1")))
+		c := connectTo(t, f, SharePublic(), Token(oauth.Static(testURL, config.NewSecret("t1"))))
 		info, _ := c.Discover(t.Context())
 		if info.Instructions != "Be kind." || info.Server.Name != "fake" {
 			t.Fatalf("cleaned = %+v", info)
@@ -374,7 +374,7 @@ func TestClientLists(t *testing.T) {
 
 		// Another token of the client shares the public list; within the
 		// minute nothing is sent; after it, the list is fetched again.
-		other, err := c.WithToken(oauth.Static(testURL, "t2"))
+		other, err := c.WithToken(oauth.Static(testURL, config.NewSecret("t2")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -413,7 +413,7 @@ func TestClientListLimits(t *testing.T) {
 		}
 	}
 
-	c := connectTo(t, f, Configure(func(cfg *ClientConfig) { cfg.MaxItems = 2 }), Token(oauth.Static(testURL, "t1")))
+	c := connectTo(t, f, Configure(func(cfg *ClientConfig) { cfg.MaxItems = 2 }), Token(oauth.Static(testURL, config.NewSecret("t1"))))
 	if _, err := c.Tools(t.Context()); !errors.Is(err, ErrList) {
 		t.Fatalf("repeated cursor = %v", err)
 	}
@@ -444,7 +444,7 @@ func TestClientListLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	other, _ := c.WithToken(oauth.Static(testURL, "t2"))
+	other, _ := c.WithToken(oauth.Static(testURL, config.NewSecret("t2")))
 	before := f.count("resources/list")
 	if _, err := other.Resources(t.Context()); err != nil || f.count("resources/list") != before+1 {
 		t.Fatal("a private list was shared")
@@ -523,8 +523,8 @@ func TestConnect(t *testing.T) {
 		{"https://u@x/mcp", nil, "no user"},
 		{"https://x/mcp?a=1", nil, "no user"},
 		{"https://x/%zz", nil, "no user"},
-		{testURL, []ConnectOption{Over(Handler(f)), Token(oauth.Static("https://other.test/mcp", "t"))}, "audience"},
-		{"", []ConnectOption{Over(Handler(f)), Token(oauth.Static(testURL, "t"))}, "audience"},
+		{testURL, []ConnectOption{Over(Handler(f)), Token(oauth.Static("https://other.test/mcp", config.NewSecret("t")))}, "audience"},
+		{"", []ConnectOption{Over(Handler(f)), Token(oauth.Static(testURL, config.NewSecret("t")))}, "audience"},
 		{testURL, []ConnectOption{Configure(func(c *ClientConfig) {
 			c.MaxRounds, c.Timeout, c.MaxTTL, c.MaxCache = 0, 0, -1, -1
 			c.Private = []string{"a/b"}
@@ -536,12 +536,12 @@ func TestConnect(t *testing.T) {
 	}
 
 	// A canonical URL, a nil option, a private host over http.
-	c, err := open("HTTPS://MCP.TEST:443/mcp/", nil, Token(oauth.Static(testURL, "t")))
+	c, err := open("HTTPS://MCP.TEST:443/mcp/", nil, Token(oauth.Static(testURL, config.NewSecret("t"))))
 	if err != nil || c.sh.url != testURL {
 		t.Fatalf("canonical = %v %v", c, err)
 	}
 
-	if _, err := c.WithToken(oauth.Static("https://x.test/mcp", "t")); !errors.Is(err, oauth.ErrAudience) {
+	if _, err := c.WithToken(oauth.Static("https://x.test/mcp", config.NewSecret("t"))); !errors.Is(err, oauth.ErrAudience) {
 		t.Fatalf("WithToken = %v", err)
 	}
 
@@ -559,7 +559,7 @@ func TestConnect(t *testing.T) {
 	}
 
 	// A copy closes nothing.
-	cp, _ := c.WithToken(oauth.Static(testURL, "t2"))
+	cp, _ := c.WithToken(oauth.Static(testURL, config.NewSecret("t2")))
 	if err := cp.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -606,10 +606,10 @@ func (s *countingSource) Resource() string { return testURL }
 
 func (s *countingSource) Token(context.Context) (config.Secret, error) {
 	if s.err != nil {
-		return "", s.err
+		return config.Secret{}, s.err
 	}
 
-	return config.Secret(fmt.Sprintf("t%d", s.tokens.Add(1))), nil
+	return config.NewSecret(fmt.Sprintf("t%d", s.tokens.Add(1))), nil
 }
 
 func (s *countingSource) Refused(context.Context, config.Secret, *http.Response) error {
@@ -689,8 +689,8 @@ func attrsOf(sd trace.SpanData) map[string]string {
 func TestClientSpans(t *testing.T) {
 	// Each request sent is a Client span named by its method and target,
 	// with its id and version, never its arguments or token.
-	_, h := remote(t, nil, auth.Middleware(token.New("tok-secret-0123456789abcdef0123456789abcdef", "user-acme")), auth.Required)
-	c := connectTo(t, h, Token(oauth.Static(testURL, "tok-secret-0123456789abcdef0123456789abcdef")))
+	_, h := remote(t, nil, auth.Middleware(token.New(config.NewSecret("tok-secret-0123456789abcdef0123456789abcdef"), "user-acme")), auth.Required)
+	c := connectTo(t, h, Token(oauth.Static(testURL, config.NewSecret("tok-secret-0123456789abcdef0123456789abcdef"))))
 	got := sentSpans(t, func(ctx context.Context) {
 		if _, err := c.Call(ctx, "echo", map[string]string{"text": "arg-secret"}); err != nil {
 			t.Fatal(err)
@@ -755,8 +755,8 @@ func TestSpanTargetURI(t *testing.T) {
 	}
 
 	// Both the client's span and the server's name the read without them.
-	_, h := remote(t, nil, auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "user-acme")), auth.Required)
-	c := connectTo(t, h, Token(oauth.Static(testURL, "tok-0123456789abcdef0123456789abcdef")))
+	_, h := remote(t, nil, auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "user-acme")), auth.Required)
+	c := connectTo(t, h, Token(oauth.Static(testURL, config.NewSecret("tok-0123456789abcdef0123456789abcdef"))))
 	tr, spans := testkit.Tracer(t)
 	ctx, root := probe.Begin(t.Context(), probe.SourceOf(tr), probe.Run, "", "")
 	root.Run("calls")

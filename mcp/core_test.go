@@ -85,7 +85,7 @@ func (r *recorder) add(e string) {
 // testKeys returns a keyring with a new key.
 func testKeys(t *testing.T) *crypt.Keyring {
 	t.Helper()
-	k, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	k, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		t.Fatal(err)
 	}

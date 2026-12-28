@@ -43,7 +43,7 @@ func open(t *testing.T, url, prefix string, fields map[string]any) *rig {
 	t.Helper()
 
 	logFile := filepath.Join(t.TempDir(), "app.log")
-	all := map[string]any{"SSEDriver": "redis", "SSEURL": config.Secret(url), "SSEPrefix": prefix, "SSEReplayMax": 1000, "SSEBuffer": 1000, "LogStack": []string{"file"}, "LogFile": logFile, "LogFormat": "json"}
+	all := map[string]any{"SSEDriver": "redis", "SSEURL": config.NewSecret(url), "SSEPrefix": prefix, "SSEReplayMax": 1000, "SSEBuffer": 1000, "LogStack": []string{"file"}, "LogFile": logFile, "LogFormat": "json"}
 	maps.Copy(all, fields)
 	app := apptest.New(t, nil, all)
 	hub, err := sse.Open(t.Context(), app)
@@ -170,14 +170,14 @@ func TestFlow(t *testing.T) {
 // app field, and those it takes.
 func TestOpenRefuses(t *testing.T) {
 	for _, url := range []string{"", "%", "redis:opaque", "redis://h/?db=1", "redis://h/#x", "redis:///0", "http://h", "redis://ada@h", "redis://h/x", "redis://h/1x"} {
-		_, err := sse.Open(t.Context(), apptest.New(t, nil, map[string]any{"SSEDriver": "redis", "SSEURL": config.Secret(url)}))
+		_, err := sse.Open(t.Context(), apptest.New(t, nil, map[string]any{"SSEDriver": "redis", "SSEURL": config.NewSecret(url)}))
 		if err == nil || !strings.Contains(err.Error(), "SSEURL") || strings.Contains(err.Error(), "ada") {
 			t.Errorf("URL %q = %v", url, err)
 		}
 	}
 
 	for _, p := range []string{"", "a b", "a:b"} {
-		_, err := sse.Open(t.Context(), apptest.New(t, nil, map[string]any{"SSEDriver": "redis", "SSEURL": config.Secret("redis://h"), "SSEPrefix": p}))
+		_, err := sse.Open(t.Context(), apptest.New(t, nil, map[string]any{"SSEDriver": "redis", "SSEURL": config.NewSecret("redis://h"), "SSEPrefix": p}))
 		if err == nil || !strings.Contains(err.Error(), "SSEPrefix") {
 			t.Errorf("prefix %q = %v", p, err)
 		}
@@ -190,7 +190,7 @@ func TestOpenRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tls, err := sse.Open(t.Context(), apptest.New(t, nil, map[string]any{"SSEDriver": "redis", "SSEURL": config.Secret("rediss://127.0.0.1:1")}))
+	tls, err := sse.Open(t.Context(), apptest.New(t, nil, map[string]any{"SSEDriver": "redis", "SSEURL": config.NewSecret("rediss://127.0.0.1:1")}))
 	if err != nil {
 		t.Fatal(err)
 	}

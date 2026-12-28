@@ -62,7 +62,7 @@ func ExampleApp_OnServe() {
 	cfg := struct {
 		AppKey                                    config.Secret
 		CacheDriver, StorageDriver, SessionDriver string
-	}{config.Secret(crypt.NewKey()), "memory", "local", "cookie"}
+	}{config.NewSecret(crypt.NewKey()), "memory", "local", "cookie"}
 	app, err := velocity.New(context.Background(), cfg)
 	if err != nil {
 		fmt.Println(err)
@@ -87,7 +87,7 @@ func ExampleApp_OnClose() {
 	cfg := struct {
 		AppKey                                    config.Secret
 		CacheDriver, StorageDriver, SessionDriver string
-	}{config.Secret(crypt.NewKey()), "memory", "local", "cookie"}
+	}{config.NewSecret(crypt.NewKey()), "memory", "local", "cookie"}
 	app, err := velocity.New(context.Background(), cfg)
 	if err != nil {
 		fmt.Println(err)
@@ -112,7 +112,7 @@ func ExampleApp_Commands() {
 	cfg := struct {
 		AppKey                                    config.Secret
 		CacheDriver, StorageDriver, SessionDriver string
-	}{config.Secret(crypt.NewKey()), "memory", "local", "cookie"}
+	}{config.NewSecret(crypt.NewKey()), "memory", "local", "cookie"}
 	app, err := velocity.New(context.Background(), cfg)
 	if err != nil {
 		fmt.Println(err)

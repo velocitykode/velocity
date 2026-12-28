@@ -35,7 +35,7 @@ var verifier = strings.Repeat("v", 43)
 
 // testSeed is an Ed25519 seed as IssuerKeys takes it.
 func testSeed(b byte) config.Secret {
-	return config.Secret(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)))
+	return config.NewSecret(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)))
 }
 
 // issuerConfig returns the Issuer settings the tests start from.
@@ -140,7 +140,7 @@ func location(t *testing.T, r *webtest.Response, prefix string) url.Values {
 // field, and needs the database and the key.
 func TestIssuerSettings(t *testing.T) {
 	bad := map[string]any{
-		"RateLimitDriver": "memory", "OAuthIssuerURL": "http://app.test", "OAuthIssuerKeys": []config.Secret{"bad"}, "OAuthIssuerResources": []string(nil), "OAuthIssuerScopes": []string{"a", "a"},
+		"RateLimitDriver": "memory", "OAuthIssuerURL": "http://app.test", "OAuthIssuerKeys": []config.Secret{config.NewSecret("bad")}, "OAuthIssuerResources": []string(nil), "OAuthIssuerScopes": []string{"a", "a"},
 		"OAuthIssuerAccessTTL": time.Duration(0), "OAuthIssuerRefreshTTL": time.Duration(0), "OAuthIssuerRefreshGrace": 2 * time.Minute, "OAuthIssuerCodeTTL": 11 * time.Minute, "OAuthIssuerConsentTTL": time.Duration(0),
 	}
 	_, err := Open(t.Context(), apptest.New(t, nil, bad))
@@ -152,7 +152,7 @@ func TestIssuerSettings(t *testing.T) {
 	wantErr(t, "Open with no limits", err, "field RateLimitDriver")
 
 	// Each seed rule.
-	for _, seeds := range [][]config.Secret{nil, {"bad"}, {"AAAA"}, {config.Secret(base64.StdEncoding.EncodeToString(make([]byte, 32)))}, {testSeed(1), testSeed(1)}} {
+	for _, seeds := range [][]config.Secret{nil, {config.NewSecret("bad")}, {config.NewSecret("AAAA")}, {config.NewSecret(base64.StdEncoding.EncodeToString(make([]byte, 32)))}, {testSeed(1), testSeed(1)}} {
 		if _, err := issuerKeys(seeds); err == nil {
 			t.Errorf("issuerKeys(%d seeds) = nil", len(seeds))
 		}

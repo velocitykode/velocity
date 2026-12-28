@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/crypt"
 	"go.vel.build/velocity/storage"
 	_ "go.vel.build/velocity/storage/memory"
@@ -62,7 +63,7 @@ func ExampleFiles_Upload() {
 
 // A link hides the key and stops working after its ttl. ServeLink answers it.
 func ExampleFiles_URL() {
-	keys, _ := crypt.New(crypt.Config{Key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="})
+	keys, _ := crypt.New(crypt.Config{Key: config.NewSecret("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")})
 	cfg := storage.DefaultConfig()
 	cfg.Driver = "memory"
 	files, _ := storage.New(context.Background(), cfg, keys)

@@ -267,7 +267,7 @@ func TestHTTPTransportEdges(t *testing.T) {
 	}
 
 	// An answer and a session's end that cannot be sent.
-	if err := tr.answerer(Outgoing{legacy: "2025-11-25", Token: "t", Session: "s"}, jsontext.Value("1"))(done, struct{}{}, nil); err == nil {
+	if err := tr.answerer(Outgoing{legacy: "2025-11-25", Token: config.NewSecret("t"), Session: "s"}, jsontext.Value("1"))(done, struct{}{}, nil); err == nil {
 		t.Fatal("answer on a done ctx")
 	}
 
@@ -291,7 +291,7 @@ func TestLegacyEdges(t *testing.T) {
 	// answer the server refuses is logged.
 	o := newOldServer("404")
 	_, logs, open := clientApp(t, nil)
-	c, err := open(testURL, Over(Handler(o)), Token(oauth.Static(testURL, "tok-0123456789abcdef0123456789abcdef")))
+	c, err := open(testURL, Over(Handler(o)), Token(oauth.Static(testURL, config.NewSecret("tok-0123456789abcdef0123456789abcdef"))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,6 +424,8 @@ type fixedSource struct{ err error }
 
 func (s *fixedSource) Resource() string { return testURL }
 
-func (s *fixedSource) Token(context.Context) (config.Secret, error) { return "t", s.err }
+func (s *fixedSource) Token(context.Context) (config.Secret, error) {
+	return config.NewSecret("t"), s.err
+}
 
 func (s *fixedSource) Refused(context.Context, config.Secret, *http.Response) error { return nil }

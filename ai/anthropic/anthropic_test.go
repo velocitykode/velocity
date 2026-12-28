@@ -23,7 +23,7 @@ import (
 // open returns a client on the anthropic driver at s, with fields added.
 func open(t *testing.T, s *aitest.Server, fields map[string]any) (*velocity.App, *ai.Client) {
 	t.Helper()
-	all := map[string]any{"AIDriver": "anthropic", "AIKey": config.Secret("sk-ant-secret"), "AIModel": "claude-x", "AIURL": s.URL + "/"}
+	all := map[string]any{"AIDriver": "anthropic", "AIKey": config.NewSecret("sk-ant-secret"), "AIModel": "claude-x", "AIURL": s.URL + "/"}
 	maps.Copy(all, fields)
 
 	app := apptest.New(t, nil, all)

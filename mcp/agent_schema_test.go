@@ -556,7 +556,7 @@ func TestAgentToolsAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range many {
 		wg.Go(func() {
-			user, err := c.WithToken(oauth.Static(testURL, config.Secret(fmt.Sprintf("token-%d", i))))
+			user, err := c.WithToken(oauth.Static(testURL, config.NewSecret(fmt.Sprintf("token-%d", i))))
 			if err != nil {
 				t.Error(err)
 
@@ -1147,7 +1147,7 @@ func TestLeaseReadByList(t *testing.T) {
 		var users []*Client
 		var used [][]ai.Tool
 		for _, tok := range []string{"one", "two"} {
-			u, err := c.WithToken(oauth.Static(testURL, config.Secret(tok)))
+			u, err := c.WithToken(oauth.Static(testURL, config.NewSecret(tok)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1326,7 +1326,7 @@ func TestAgentToolsBusyApp(t *testing.T) {
 				user := c
 				if own {
 					var err error
-					if user, err = c.WithToken(oauth.Static(testURL, config.Secret(fmt.Sprintf("user-%d", i)))); err != nil {
+					if user, err = c.WithToken(oauth.Static(testURL, config.NewSecret(fmt.Sprintf("user-%d", i)))); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1450,7 +1450,7 @@ func TestReadAgainBounded(t *testing.T) {
 				lg, _ := log.NewWriter(log.Config{Format: "text", Level: "error"}, io.Discard)
 				up, shut := context.WithCancel(t.Context())
 				defer shut()
-				aic, err := ai.Open(up, apptest.New(t, lg, map[string]any{"DBURL": config.Secret("test-agent://x"), "AIDriver": "script", "AIModel": "m", "AITimeout": 2 * time.Second}))
+				aic, err := ai.Open(up, apptest.New(t, lg, map[string]any{"DBURL": config.NewSecret("test-agent://x"), "AIDriver": "script", "AIModel": "m", "AITimeout": 2 * time.Second}))
 				if err != nil {
 					t.Fatal(err)
 				}

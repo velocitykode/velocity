@@ -14,7 +14,7 @@ import (
 // The file driver keeps one file per session in Config.Dir. The app imports
 // the drivers it uses, and Config.Driver picks one.
 func Example() {
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		panic(err)
 	}

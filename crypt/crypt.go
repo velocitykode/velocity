@@ -138,7 +138,7 @@ func New(cfg Config) (*Keyring, error) {
 // parse decodes the key secret.
 func parse(secret config.Secret) (*key, error) {
 	// Refuse a missing key, or one with spaces or line breaks.
-	s := string(secret)
+	s := secret.Reveal()
 	if s == "" {
 		return nil, badKey(secret, "must be set")
 	}

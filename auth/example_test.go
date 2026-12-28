@@ -94,7 +94,7 @@ func (header) Authenticate(r *http.Request) (string, error) {
 
 // Protected routes, log in and log out, on the session driver.
 func ExampleLogin() {
-	keys, _ := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, _ := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	sessions, _ := session.New(session.Config{Driver: "cookie", Idle: 30 * time.Minute, Absolute: 8 * time.Hour}, keys)
 
 	login := func(w http.ResponseWriter, r *http.Request) error {

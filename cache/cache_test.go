@@ -130,7 +130,7 @@ func TestNewDriver(t *testing.T) {
 	}
 
 	// A driver's setting error stands as it is.
-	setting := config.Invalid("cache", "URL", config.Secret("x"), "is bad")
+	setting := config.Invalid("cache", "URL", config.NewSecret("x"), "is bad")
 	Register(&testDriver{name: "test-setting", err: setting})
 	if _, err := New(t.Context(), named("test-setting")); err != setting {
 		t.Errorf("New with a driver's setting error = %v, want it as it is", err)
@@ -152,7 +152,7 @@ func TestNewDriver(t *testing.T) {
 // TestConfigPrintsNoURL checks that no way of printing or logging a Config
 // shows the URL.
 func TestConfigPrintsNoURL(t *testing.T) {
-	cfg := Config{Driver: "redis", URL: "rediss://app:hunter2@cache.example:6379", Prefix: "shop", TTL: time.Minute, MaxBytes: 1}
+	cfg := Config{Driver: "redis", URL: config.NewSecret("rediss://app:hunter2@cache.example:6379"), Prefix: "shop", TTL: time.Minute, MaxBytes: 1}
 	var out []string
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
 		out = append(out, fmt.Sprintf(verb, cfg), fmt.Sprintf(verb, &cfg))

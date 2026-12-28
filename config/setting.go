@@ -42,7 +42,7 @@ func Invalid(pkg, field string, value any, reason string) *SettingError {
 	switch v := value.(type) {
 	case Secret:
 		text = `""`
-		if v != "" {
+		if v != (Secret{}) {
 			text = masked
 		}
 	case string:

@@ -730,7 +730,7 @@ func init() { db.Register(agentDB{}) }
 
 // agentFields are the settings of an app on t's memory database.
 func agentFields(t *testing.T) map[string]any {
-	return map[string]any{"DBURL": config.Secret("test-agent://" + t.Name())}
+	return map[string]any{"DBURL": config.NewSecret("test-agent://" + t.Name())}
 }
 
 // agentClient returns a client of h at testURL on an app with t's memory
@@ -781,7 +781,7 @@ func aiClient(t *testing.T, m *script.Model, withDB bool) *ai.Client {
 	t.Helper()
 	fields := map[string]any{}
 	if withDB {
-		fields["DBURL"] = config.Secret("test-agent://x")
+		fields["DBURL"] = config.NewSecret("test-agent://x")
 	}
 
 	lg, _ := log.NewWriter(log.Config{Format: "text", Level: "error"}, io.Discard)
@@ -795,9 +795,9 @@ func aiClient(t *testing.T, m *script.Model, withDB bool) *ai.Client {
 
 func TestAgentToolsInTurn(t *testing.T) {
 	// A real server in memory, its calls counted.
-	_, h := remote(t, nil, auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "user-acme")), auth.Required)
+	_, h := remote(t, nil, auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "user-acme")), auth.Required)
 	counted := &countCalls{h: h}
-	c := agentClient(t, counted, Token(oauth.Static(testURL, "tok-0123456789abcdef0123456789abcdef")))
+	c := agentClient(t, counted, Token(oauth.Static(testURL, config.NewSecret("tok-0123456789abcdef0123456789abcdef"))))
 	tools, err := c.AgentTools(t.Context(), Expose{Prefix: "gh", Only: []string{"echo"}})
 	if err != nil || len(tools) != 1 || tools[0].Name != "gh_echo" {
 		t.Fatalf("tools = %+v %v", tools, err)

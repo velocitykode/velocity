@@ -511,7 +511,7 @@ func TestKey(t *testing.T) {
 		t.Fatalf(".env = %q", data)
 	}
 
-	if _, err := crypt.New(crypt.Config{Key: config.Secret(value)}); err != nil {
+	if _, err := crypt.New(crypt.Config{Key: config.NewSecret(value)}); err != nil {
 		t.Errorf("crypt.New(written key) = %v", err)
 	}
 

@@ -18,7 +18,7 @@ import (
 // TestOptions checks the URLs the driver takes and the ones it refuses.
 func TestOptions(t *testing.T) {
 	opts, err := options("rediss://user:pw@cache.example.com:6380/3")
-	if err != nil || opts.Addr != "cache.example.com:6380" || opts.TLS == nil || opts.User != "user" || opts.Password != "pw" || opts.DB != 3 || opts.MaxArray != maxArray {
+	if err != nil || opts.Addr != "cache.example.com:6380" || opts.TLS == nil || opts.User != "user" || opts.Password.Reveal() != "pw" || opts.DB != 3 || opts.MaxArray != maxArray {
 		t.Fatalf("options = %+v, %v", opts, err)
 	}
 
@@ -37,13 +37,13 @@ func TestOptions(t *testing.T) {
 // and a bad prefix.
 func TestOpenRefuses(t *testing.T) {
 	cfg := queue.DefaultConfig()
-	cfg.URL = "redis://user:hunter2@x/a"
+	cfg.URL = config.NewSecret("redis://user:hunter2@x/a")
 	_, err := driver{}.Open(t.Context(), cfg)
 	if _, ok := errors.AsType[*config.SettingError](err); !ok || strings.Contains(err.Error(), "hunter2") {
 		t.Fatalf("Open = %v", err)
 	}
 
-	cfg.URL = "redis://x"
+	cfg.URL = config.NewSecret("redis://x")
 	for _, prefix := range []string{"", "a b", "a:b", "a\x7f"} {
 		cfg.Prefix = prefix
 		if _, err := (driver{}).Open(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "Prefix") {

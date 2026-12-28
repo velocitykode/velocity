@@ -183,8 +183,7 @@ type DB struct {
 // lazy is a pool that opens on its first use: a failed open is tried again
 // at the next use, and a closed one stays closed.
 type lazy struct {
-	// url and cfg name the database and bound its pool.
-	url string
+	// cfg names the database and bounds its pool.
 	cfg Config
 	// driver opens it, under scheme.
 	driver Driver
@@ -263,7 +262,7 @@ func (l *lazy) open(ctx context.Context, o *opening) {
 	// Open the pool.
 	ctx, cancel := context.WithTimeout(ctx, openTimeout)
 	defer cancel()
-	pool, release, err := l.driver.Open(ctx, l.url)
+	pool, release, err := l.driver.Open(ctx, l.cfg.URL.Reveal())
 
 	// Hand it to the waiters, or the error.
 	l.mu.Lock()
@@ -331,7 +330,7 @@ func newDB(cfg Config) (*DB, error) {
 		return nil, noDriver(scheme)
 	}
 
-	l := &lazy{url: string(cfg.URL), cfg: cfg, driver: d, scheme: scheme}
+	l := &lazy{cfg: cfg, driver: d, scheme: scheme}
 
 	return &DB{r: l, driver: d, lazy: l}, nil
 }
@@ -356,9 +355,9 @@ func open(ctx context.Context, cfg Config) (*DB, error) {
 func check(cfg Config) (string, error) {
 	// The app names its database, and the scheme picks the driver.
 	var errs []error
-	scheme, _, ok := strings.Cut(string(cfg.URL), "://")
+	scheme, _, ok := strings.Cut(cfg.URL.Reveal(), "://")
 	switch {
-	case cfg.URL == "":
+	case cfg.URL == config.Secret{}:
 		errs = append(errs, badURL(cfg.URL, "must be set"))
 	case !ok || scheme == "":
 		errs = append(errs, badURL(cfg.URL, "has no scheme: want scheme://..., such as postgres:// or sqlite://"))

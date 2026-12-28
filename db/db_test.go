@@ -95,13 +95,13 @@ func TestAppDB(t *testing.T) {
 		StorageDir    string
 		DBURL         config.Secret `env:"DB_URL"`
 	}
-	_, err := velocity.New(ctx, withKey{"memory", "local", t.TempDir(), "app.db"})
+	_, err := velocity.New(ctx, withKey{"memory", "local", t.TempDir(), config.NewSecret("app.db")})
 	if e, ok := errors.AsType[*config.Error](err); !ok || e.Key != "DB_URL" || e.Field != "DBURL" || !errors.Is(err, db.ErrURL) || err.Error() != `config: DB_URL="[secret]": invalid value: db: URL=[secret] has no scheme: want scheme://..., such as postgres:// or sqlite://` {
 		t.Errorf("New = %v; want the error on DB_URL", err)
 	}
 
 	// A scheme no driver opens names the field and the import.
-	_, err = velocity.New(ctx, withKey{"memory", "local", t.TempDir(), "postgres://u@h/x"})
+	_, err = velocity.New(ctx, withKey{"memory", "local", t.TempDir(), config.NewSecret("postgres://u@h/x")})
 	if !errors.Is(err, db.ErrNoDriver) || err.Error() != `config: DB_URL="[secret]": invalid value: db: no driver postgres: import _ "go.vel.build/velocity/db/postgres"` {
 		t.Errorf("New = %v; want ErrNoDriver on DB_URL", err)
 	}
@@ -117,7 +117,7 @@ func TestAppDB(t *testing.T) {
 
 	// New connects nothing: the driver fails at each query, not before.
 	db.Register(failing{[]string{"test-appdb"}})
-	app := apptest.New(t, nil, map[string]any{"DBURL": config.Secret("test-appdb://x")})
+	app := apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret("test-appdb://x")})
 	if app.DB == nil || app.DB.Engine() != db.SQLite {
 		t.Fatalf("app.DB = %v", app.DB)
 	}
@@ -161,7 +161,7 @@ func TestAppDB(t *testing.T) {
 		t.Errorf("app.DB without DBURL = %v", app.DB)
 	}
 
-	if app := apptest.New(t, nil, map[string]any{"DBURL": config.Secret("")}); app.DB != nil {
+	if app := apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret("")}); app.DB != nil {
 		t.Errorf("app.DB with an empty DBURL = %v", app.DB)
 	}
 }
@@ -184,7 +184,7 @@ func TestOpenRefuses(t *testing.T) {
 		{func(c *db.Config) { c.MaxIdleConns = -1 }, "db: MaxIdleConns=-1 must not be below zero"},
 		{func(c *db.Config) { c.ConnMaxLifetime = 0 }, "db: ConnMaxLifetime=0s must be above zero"},
 		{func(c *db.Config) { c.Migrations = "" }, `db: Migrations="" must name a folder`},
-		{func(c *db.Config) { c.URL, c.MaxOpenConns, c.ConnMaxLifetime = "x", 0, 0 }, "db: URL=[secret] has no scheme: want scheme://..., such as postgres:// or sqlite://\ndb: MaxOpenConns=0 must be above zero\ndb: ConnMaxLifetime=0s must be above zero"},
+		{func(c *db.Config) { c.URL, c.MaxOpenConns, c.ConnMaxLifetime = config.NewSecret("x"), 0, 0 }, "db: URL=[secret] has no scheme: want scheme://..., such as postgres:// or sqlite://\ndb: MaxOpenConns=0 must be above zero\ndb: ConnMaxLifetime=0s must be above zero"},
 	} {
 		cfg := withURL("test-open://x")
 		tt.edit(&cfg)
@@ -288,7 +288,7 @@ func TestQueryBadType(t *testing.T) {
 // withURL returns db's default config with url.
 func withURL(url string) db.Config {
 	cfg := db.DefaultConfig()
-	cfg.URL = config.Secret(url)
+	cfg.URL = config.NewSecret(url)
 
 	return cfg
 }

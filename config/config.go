@@ -198,7 +198,7 @@ func (p *parser) walk(v reflect.Value, path string) {
 			bad = "embedded field"
 		case !sf.IsExported():
 			bad = "unexported field"
-		case !tagged && sf.Type.Kind() == reflect.Struct && !hasDef:
+		case !tagged && sf.Type.Kind() == reflect.Struct && !hasDef && !secret(sf.Type):
 			p.walk(dst, join(path, sf.Name))
 		case !tagged:
 			bad = "no env tag"
@@ -275,9 +275,13 @@ var kinds = []reflect.Kind{
 	reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 }
 
-// supported reports whether Parse can fill a field of type t: one of kinds,
-// or a slice of a string kind, such as []string or []Secret.
+// supported reports whether Parse can fill a field of type t: a Secret, one
+// of kinds, or a slice of Secret or of a string kind.
 func supported(t reflect.Type) bool {
+	if secret(t) {
+		return true
+	}
+
 	if t.Kind() == reflect.Slice {
 		return t.Elem().Kind() == reflect.String
 	}
@@ -323,6 +327,9 @@ func parse(dst reflect.Value, s string) error {
 	switch dst.Kind() {
 	case reflect.Slice:
 		return parseList(dst, s)
+	case reflect.Struct:
+		// The one struct Parse fills from a key is a Secret.
+		dst.Set(reflect.ValueOf(NewSecret(s)))
 	case reflect.String:
 		dst.SetString(s)
 	case reflect.Bool:
@@ -385,7 +392,8 @@ func parseList(dst reflect.Value, s string) error {
 	// Fill a new slice of dst's type.
 	list := reflect.MakeSlice(dst.Type(), len(items), len(items))
 	for i, item := range items {
-		list.Index(i).SetString(item)
+		// An item is a string or a Secret, which take any text.
+		_ = parse(list.Index(i), item)
 	}
 
 	dst.Set(list)

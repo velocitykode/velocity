@@ -22,7 +22,7 @@ var redisURL = os.Getenv("REDIS_TEST_URL")
 // the real server it deletes the prefix's keys when t ends.
 func testConfig(t testing.TB, url string) queue.Config {
 	cfg := queue.DefaultConfig()
-	cfg.Driver, cfg.URL, cfg.Prefix = "redis", config.Secret(url), "qt"+strings.ToLower(rand.Text()[:10])
+	cfg.Driver, cfg.URL, cfg.Prefix = "redis", config.NewSecret(url), "qt"+strings.ToLower(rand.Text()[:10])
 	if url == redisURL {
 		t.Cleanup(func() {
 			del := resp.AppendCommand(nil, "EVAL", `for _, k in ipairs(redis.call('KEYS', ARGV[1] .. ':*')) do redis.call('DEL', k) end`, "0", cfg.Prefix)

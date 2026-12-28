@@ -25,7 +25,7 @@ import (
 func open(t testing.TB, f *fake, url string) *store {
 	t.Helper()
 	cfg := mail.DefaultConfig()
-	cfg.URL, cfg.CAFile, cfg.Hello = config.Secret(url), f.caFile, "client.example"
+	cfg.URL, cfg.CAFile, cfg.Hello = config.NewSecret(url), f.caFile, "client.example"
 	s, err := driver{}.Open(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestAuth(t *testing.T) {
 	}
 
 	// LOGIN refuses plain text and another host, and an odd challenge.
-	a := loginAuth{user: "u", password: "p", host: "example.com"}
+	a := loginAuth{user: "u", password: config.NewSecret("p"), host: "example.com"}
 	if _, _, err := a.Start(&smtp.ServerInfo{Name: "example.com"}); err == nil {
 		t.Fatal("LOGIN started without TLS")
 	}
@@ -328,7 +328,7 @@ func TestConnectFails(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close()
 	cfg := mail.DefaultConfig()
-	cfg.URL = config.Secret("smtp://" + addr)
+	cfg.URL = config.NewSecret("smtp://" + addr)
 	s, err := driver{}.Open(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +358,7 @@ func TestConnectFails(t *testing.T) {
 func TestOpen(t *testing.T) {
 	for _, url := range []string{"smtp://%zz", "http://example.com", "smtp://", "smtp://example.com/path", "smtp://example.com?x=1", "smtp://example.com#f"} {
 		cfg := mail.DefaultConfig()
-		cfg.URL = config.Secret(url)
+		cfg.URL = config.NewSecret(url)
 		if _, err := (driver{}).Open(t.Context(), cfg); err == nil {
 			t.Errorf("Open(%q) took it", url)
 		}
@@ -371,7 +371,7 @@ func TestOpen(t *testing.T) {
 		"smtp://[::1]:1025":        "[::1]:1025",
 	} {
 		cfg := mail.DefaultConfig()
-		cfg.URL = config.Secret(url)
+		cfg.URL = config.NewSecret(url)
 		s, err := driver{}.Open(t.Context(), cfg)
 		if err != nil || s.(*store).addr != want || s.Close() != nil {
 			t.Errorf("Open(%q) = %v, %v; want %s", url, s, err, want)
@@ -381,7 +381,7 @@ func TestOpen(t *testing.T) {
 	// Plain text is allowed only to loopback with no user.
 	for url, want := range map[string]bool{"smtp://127.0.0.1": true, "smtp://[::1]": true, "smtp://localhost": true, "smtp://u:p@127.0.0.1": false, "smtp://example.com": false, "smtps://127.0.0.1": false} {
 		cfg := mail.DefaultConfig()
-		cfg.URL = config.Secret(url)
+		cfg.URL = config.NewSecret(url)
 		s, _ := driver{}.Open(t.Context(), cfg)
 		if s.(*store).plainOK != want {
 			t.Errorf("plainOK(%q) = %v", url, !want)
@@ -391,7 +391,7 @@ func TestOpen(t *testing.T) {
 	// The EHLO name is the host's name when not set.
 	host, _ := os.Hostname()
 	cfg := mail.DefaultConfig()
-	cfg.URL = "smtp://example.com"
+	cfg.URL = config.NewSecret("smtp://example.com")
 	if s, _ := (driver{}).Open(t.Context(), cfg); s.(*store).hello != host {
 		t.Fatalf("hello = %q, want %q", s.(*store).hello, host)
 	}
@@ -415,7 +415,7 @@ func TestMailer(t *testing.T) {
 	out := &bytes.Buffer{}
 	l, _ := log.NewWriter(log.DefaultConfig(), out)
 	cfg := mail.DefaultConfig()
-	cfg.Driver, cfg.URL, cfg.From = "smtp", config.Secret("smtp://"+f.addr), "hello@shop.example"
+	cfg.Driver, cfg.URL, cfg.From = "smtp", config.NewSecret("smtp://"+f.addr), "hello@shop.example"
 	m, err := mail.Open(t.Context(), apptest.New(t, l, apptest.Fields("Mail", cfg)))
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +435,7 @@ func TestMailer(t *testing.T) {
 func TestMailerCAFile(t *testing.T) {
 	f := startFake(t)
 	f.set(func(o *opts) { o.implicit, o.auth = true, "PLAIN" })
-	fields := map[string]any{"MailDriver": "smtp", "MailURL": config.Secret("smtps://user:secret@" + f.addr), "MailFrom": "hello@shop.example", "MailCAFile": f.caFile}
+	fields := map[string]any{"MailDriver": "smtp", "MailURL": config.NewSecret("smtps://user:secret@" + f.addr), "MailFrom": "hello@shop.example", "MailCAFile": f.caFile}
 	m, err := mail.Open(t.Context(), apptest.New(t, nil, fields))
 	if err != nil {
 		t.Fatal(err)
@@ -472,7 +472,7 @@ func TestMailerCAFile(t *testing.T) {
 		}
 
 		cfg := mail.DefaultConfig()
-		cfg.URL, cfg.CAFile = "smtps://example.com", file
+		cfg.URL, cfg.CAFile = config.NewSecret("smtps://example.com"), file
 		if _, err := (driver{}).Open(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("driver Open with %s = %v, want %q", file, err, want)
 		}

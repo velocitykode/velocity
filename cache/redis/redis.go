@@ -38,7 +38,7 @@ func (driver) Name() string { return "redis" }
 // Open returns a store for the server cfg.URL names. It dials nothing
 // yet, and fails when the URL is not one it can use.
 func (driver) Open(_ context.Context, cfg cache.Config) (cache.Store, error) {
-	s, err := newStore(string(cfg.URL))
+	s, err := newStore(cfg.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -67,11 +67,11 @@ type store struct {
 	pool *resp.Pool
 }
 
-// newStore returns a store for the server raw names.
-func newStore(raw string) (*store, error) {
-	opts, err := redisOptions(raw)
+// newStore returns a store for the server url names.
+func newStore(url config.Secret) (*store, error) {
+	opts, err := redisOptions(url.Reveal())
 	if err != nil {
-		e := config.Invalid("cache", "URL", config.Secret(raw), "is not redis:// or rediss://, [user:password@]host[:port][/db], nothing more")
+		e := config.Invalid("cache", "URL", url, "is not redis:// or rediss://, [user:password@]host[:port][/db], nothing more")
 		e.Err = err
 
 		return nil, e
@@ -102,8 +102,9 @@ func redisOptions(raw string) (resp.Options, error) {
 	// Take the login, which needs a password, and the database number.
 	if u.User != nil {
 		opts.User = u.User.Username()
-		opts.Password, _ = u.User.Password()
-		if opts.Password == "" {
+		password, _ := u.User.Password()
+		opts.Password = config.NewSecret(password)
+		if password == "" {
 			return resp.Options{}, errURL
 		}
 	}

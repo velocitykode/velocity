@@ -17,7 +17,7 @@ import (
 // Config.Driver cookie picks the cookie driver: the whole session lives in
 // the encrypted cookie, so the server keeps nothing.
 func Example() {
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		panic(err)
 	}

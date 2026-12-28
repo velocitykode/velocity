@@ -45,7 +45,7 @@ func TestTraceFields(t *testing.T) {
 		TraceRate     int
 	}
 
-	a, err := newApp(cfg{Name: "shop", TraceEndpoint: srv.URL, TraceHeaders: "Authorization=Bearer t, X-Team = core", TraceSend: []string{"all"}, TraceSlow: time.Second})
+	a, err := newApp(cfg{Name: "shop", TraceEndpoint: srv.URL, TraceHeaders: config.NewSecret("Authorization=Bearer t, X-Team = core"), TraceSend: []string{"all"}, TraceSlow: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +135,8 @@ func TestTraceFieldErrors(t *testing.T) {
 		cfg  cfg
 		want string
 	}{
-		{cfg{TraceHeaders: "token", TraceSend: []string{"errors"}}, `TRACE_HEADERS="[secret]"`},
-		{cfg{TraceHeaders: "=x", TraceSend: []string{"errors"}}, `TRACE_HEADERS="[secret]"`},
+		{cfg{TraceHeaders: config.NewSecret("token"), TraceSend: []string{"errors"}}, `TRACE_HEADERS="[secret]"`},
+		{cfg{TraceHeaders: config.NewSecret("=x"), TraceSend: []string{"errors"}}, `TRACE_HEADERS="[secret]"`},
 		{cfg{TraceSend: []string{"oops"}}, `TRACE_SEND="oops"`},
 		{cfg{TraceSend: []string{"errors"}, TraceRate: -1}, "field TraceRate"},
 	} {

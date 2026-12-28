@@ -9,7 +9,7 @@ import (
 
 // A value encrypted for a purpose decrypts under that purpose only.
 func Example() {
-	k, err := crypt.New(crypt.Config{Key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="})
+	k, err := crypt.New(crypt.Config{Key: config.NewSecret("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")})
 	if err != nil {
 		panic(err)
 	}
@@ -34,11 +34,11 @@ func Example() {
 // A new key replaces the old one: text made with the old key stops
 // opening.
 func ExampleNew() {
-	before, _ := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	before, _ := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	token, _ := before.Encrypt("link:reset", []byte("user=7"))
 
 	// Replace the key.
-	after, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	after, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		panic(err)
 	}
@@ -47,7 +47,7 @@ func ExampleNew() {
 	fmt.Println(err)
 
 	// A short key is refused.
-	_, err = crypt.New(crypt.Config{Key: "c2hvcnQ="})
+	_, err = crypt.New(crypt.Config{Key: config.NewSecret("c2hvcnQ=")})
 	fmt.Println(err)
 	// Output:
 	// crypt: cannot decrypt
@@ -57,7 +57,7 @@ func ExampleNew() {
 // NewKey returns base64 of 32 random bytes, ready for APP_KEY.
 func ExampleNewKey() {
 	key := crypt.NewKey()
-	_, err := crypt.New(crypt.Config{Key: config.Secret(key)})
+	_, err := crypt.New(crypt.Config{Key: config.NewSecret(key)})
 	fmt.Println(len(key), err)
 	// Output:
 	// 44 <nil>
@@ -65,7 +65,7 @@ func ExampleNewKey() {
 
 // A Config prints its key as [secret].
 func ExampleConfig() {
-	cfg := crypt.Config{Key: config.Secret(crypt.NewKey())}
+	cfg := crypt.Config{Key: config.NewSecret(crypt.NewKey())}
 	fmt.Printf("%+v\n", cfg)
 	// Output:
 	// {Key:[secret]}

@@ -44,7 +44,7 @@ func openCfg(ctx context.Context, cfg db.Config) (*db.DB, error) {
 // withURL returns db's default config with url.
 func withURL(url string) db.Config {
 	cfg := db.DefaultConfig()
-	cfg.URL = config.Secret(url)
+	cfg.URL = config.NewSecret(url)
 
 	return cfg
 }

@@ -190,7 +190,7 @@ func TestUsers(t *testing.T) {
 		app, err := velocity.New(t.Context(), struct {
 			CacheDriver, StorageDriver, WebAddr string
 			DBURL                               config.Secret
-		}{"memory", "local", "127.0.0.1:0", "sqlite://app.db"})
+		}{"memory", "local", "127.0.0.1:0", config.NewSecret("sqlite://app.db")})
 		if err != nil {
 			t.Fatal(err)
 		}

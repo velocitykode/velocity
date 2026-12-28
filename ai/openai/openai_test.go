@@ -24,7 +24,7 @@ import (
 // open returns a client on the openai driver at s, with fields added.
 func open(t *testing.T, s *aitest.Server, fields map[string]any) (*velocity.App, *ai.Client) {
 	t.Helper()
-	all := map[string]any{"AIDriver": "openai", "AIKey": config.Secret("sk-secret"), "AIModel": "gpt-x", "AIURL": s.URL + "/v1/"}
+	all := map[string]any{"AIDriver": "openai", "AIKey": config.NewSecret("sk-secret"), "AIModel": "gpt-x", "AIURL": s.URL + "/v1/"}
 	maps.Copy(all, fields)
 
 	app := apptest.New(t, nil, all)

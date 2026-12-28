@@ -23,7 +23,7 @@ import (
 func app(t *testing.T) http.Handler {
 	t.Helper()
 
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		t.Fatal(err)
 	}

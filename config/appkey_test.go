@@ -81,7 +81,7 @@ func TestLoadMakesAppKey(t *testing.T) {
 
 			// Load makes the key and fills the struct with it.
 			cfg, err := Load[keyed]()
-			if err != nil || !isKey32(string(cfg.AppKey)) || cfg.Name != "market" {
+			if err != nil || !isKey32(cfg.AppKey.Reveal()) || cfg.Name != "market" {
 				t.Fatalf("Load = %+v, %v", cfg, err)
 			}
 
@@ -91,13 +91,13 @@ func TestLoadMakesAppKey(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			line := "TEST_APP_KEY=" + string(cfg.AppKey) + "\n"
+			line := "TEST_APP_KEY=" + cfg.AppKey.Reveal() + "\n"
 			if !strings.Contains(string(data), line) || strings.Replace(string(data), line, "", 1) != tt.rest {
 				t.Errorf(".env = %q", data)
 			}
 
 			// The environment has it, and stderr says where, never what.
-			if os.Getenv("TEST_APP_KEY") != string(cfg.AppKey) {
+			if os.Getenv("TEST_APP_KEY") != cfg.AppKey.Reveal() {
 				t.Error("the environment lacks the key")
 			}
 
@@ -233,7 +233,7 @@ func TestLoadAppKeyParent(t *testing.T) {
 	fakeStderr(t)
 	cfg, err := Load[keyed]()
 	data, _ := os.ReadFile(path)
-	if err != nil || string(data) != "TEST_APP_KEY="+string(cfg.AppKey)+"\n" {
+	if err != nil || string(data) != "TEST_APP_KEY="+cfg.AppKey.Reveal()+"\n" {
 		t.Errorf("Load = %v, parent .env %q", err, data)
 	}
 

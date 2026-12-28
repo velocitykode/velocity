@@ -372,7 +372,7 @@ func checkOn(t *testing.T, name string, f *suiteFaults, r rule) ([]string, int) 
 			t.Run("sqlite", func(t dbtest.T) {
 				current.Store(f)
 				cfg := db.DefaultConfig()
-				cfg.URL = config.Secret("faulty://" + filepath.Join(t.TempDir(), "test.db"))
+				cfg.URL = config.NewSecret("faulty://" + filepath.Join(t.TempDir(), "test.db"))
 				d, err := dbhook.Open.(func(context.Context, db.Config) (*db.DB, error))(t.Context(), cfg)
 				if err != nil {
 					t.Fatal(err)

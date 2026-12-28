@@ -324,7 +324,7 @@ func TestOpen(t *testing.T) {
 	// Each bad Connector setting and option is named; it needs the
 	// database, the key and the limits.
 	_, err = Open(t.Context(), apptest.New(t, nil, map[string]any{"OAuthConnectorRedirectURL": "http://app.test/cb", "OAuthConnectorMetadataURL": "https://app.test", "OAuthConnectorName": "a\x01", "OAuthConnectorRefresh": time.Duration(0)}),
-		Pair("http://api.test", home), Registered("https://other.test", "id", ""), Registered(home, "", ""))
+		Pair("http://api.test", home), Registered("https://other.test", "id", config.Secret{}), Registered(home, "", config.Secret{}))
 	wantErr(t, "Open with bad Connector settings", err, "field OAuthConnectorRedirectURL", "field OAuthConnectorMetadataURL", "field OAuthConnectorName", "field OAuthConnectorRefresh",
 		`Pair "http://api.test"`, `Registered at "https://other.test"`, `Registered at "https://as.test"`, "the app's database", "app.Keys", "field RateLimitDriver")
 	if _, ok := errors.AsType[*config.SettingError](err); !ok {
@@ -593,7 +593,7 @@ func TestFirst(t *testing.T) {
 	router.Handle("GET /", func(w http.ResponseWriter, r *http.Request) error {
 		user, _ = auth.User(r)
 		return nil
-	}, auth.Middleware(auth.First(e.res, token.New("svc-secret-0123456789abcdef0123456789abcdef", "svc"))), auth.Required)
+	}, auth.Middleware(auth.First(e.res, token.New(config.NewSecret("svc-secret-0123456789abcdef0123456789abcdef"), "svc"))), auth.Required)
 	webtest.New(t, router).Bearer("svc-secret-0123456789abcdef0123456789abcdef").Get("/").Status(http.StatusOK)
 	if user != "svc" {
 		t.Fatalf("user = %q", user)
@@ -1028,13 +1028,13 @@ func TestErrorsAndStatic(t *testing.T) {
 	}
 
 	// Static gives its token, and any refusal needs consent.
-	src := Static(resURL, "key")
-	if tok, err := src.Token(t.Context()); src.Resource() != resURL || tok != "key" || err != nil {
+	src := Static(resURL, config.NewSecret("key"))
+	if tok, err := src.Token(t.Context()); src.Resource() != resURL || tok.Reveal() != "key" || err != nil {
 		t.Fatalf("Static = %q, %q, %v", src.Resource(), tok, err)
 	}
 
 	resp := &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Www-Authenticate": {`Bearer scope="a b"`}}}
-	if cn, ok := errors.AsType[*ConsentNeeded](src.Refused(t.Context(), "key", resp)); !ok || cn.Resource != resURL || !slices.Equal(cn.Scopes, []string{"a", "b"}) {
+	if cn, ok := errors.AsType[*ConsentNeeded](src.Refused(t.Context(), config.NewSecret("key"), resp)); !ok || cn.Resource != resURL || !slices.Equal(cn.Scopes, []string{"a", "b"}) {
 		t.Fatalf("Refused = %+v", cn)
 	}
 
@@ -1046,7 +1046,7 @@ func TestErrorsAndStatic(t *testing.T) {
 	}
 
 	resp.Header.Set("Www-Authenticate", `Bearer scope="a a b\\c `+strings.Join(many, " ")+`"`)
-	cn, _ := errors.AsType[*ConsentNeeded](src.Refused(t.Context(), "key", resp))
+	cn, _ := errors.AsType[*ConsentNeeded](src.Refused(t.Context(), config.NewSecret("key"), resp))
 	if len(cn.Scopes) != maxScopes || cn.Scopes[0] != "a" || cn.Scopes[1] != "s0" || !slices.Equal(cn.Challenge.Scopes, cn.Scopes) {
 		t.Fatalf("Refused scopes = %q", cn.Scopes)
 	}
@@ -1054,8 +1054,8 @@ func TestErrorsAndStatic(t *testing.T) {
 	// Pair and Registered are kept.
 	var o options
 	Pair(resURL, home)(&o)
-	Registered(home, "id", "secret")(&o)
-	if o.pairs[resURL] != home || o.registered[home] != (registration{"id", "secret"}) {
+	Registered(home, "id", config.NewSecret("secret"))(&o)
+	if o.pairs[resURL] != home || o.registered[home] != (registration{"id", config.NewSecret("secret")}) {
 		t.Fatalf("options %+v", o)
 	}
 

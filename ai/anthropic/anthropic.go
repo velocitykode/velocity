@@ -90,7 +90,7 @@ func (p *provider) Send(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 		// Send it, and read its events.
 		c := aiwire.Call{
 			Client: p.client, Gate: p.gate, Provider: "anthropic", URL: p.url, Body: body,
-			Header: http.Header{"X-Api-Key": {string(req.Key)}, "Anthropic-Version": {version}},
+			Header: http.Header{"X-Api-Key": {req.Key.Reveal()}, "Anthropic-Version": {version}},
 			Idle:   p.cfg.Idle, MaxEvent: maxEvent, MaxStream: int64(req.MaxTokens)*512 + 1<<20,
 			Progress: func(e httpclient.Event) bool { return e.Name != "ping" },
 		}

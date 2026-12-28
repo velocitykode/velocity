@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.vel.build/velocity/internal/protowire"
+	"go.vel.build/velocity/internal/secrettest"
 	"go.vel.build/velocity/internal/span"
 )
 
@@ -403,6 +405,26 @@ func attr(s SpanData, key string) slog.Value {
 	}
 
 	return slog.Value{}
+}
+
+// TestSecret checks that no attribute, sent or handed to an exporter, shows
+// the text of a config.Secret.
+func TestSecret(t *testing.T) {
+	for name, v := range secrettest.Values() {
+		tr, c := newTracer(t, all())
+		request(tr, "GET /", 200, span.OK, func(ctx context.Context) {
+			_, end := Span(ctx, "pay", "v", v, slog.Group("g", "v", v))
+			end(fmt.Errorf("failed: %v", v))
+		})
+		tr.Close()
+
+		spans := c.got()
+		var body protowire.Buffer
+		newOTLP(all()).encode(&body, spans)
+		if got := fmt.Sprintf("%+v %s", spans, body.Body()); secrettest.Shows(got) {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
 }
 
 // TestBuild checks the name, kind and attributes of each span.

@@ -172,7 +172,7 @@ func (s *suite) testConnect(t T) {
 		t.Fatalf("Token = %v", err)
 	}
 
-	webtest.New(t, e.router).Bearer(string(tok)).Get("/mcp").Status(http.StatusOK)
+	webtest.New(t, e.router).Bearer(tok.Reveal()).Get("/mcp").Status(http.StatusOK)
 	if e.last.caller.ID != clientDoc+"/"+segment(iss) || e.last.user != "u1" {
 		t.Fatalf("seen %+v", e.last)
 	}
@@ -189,7 +189,7 @@ func (s *suite) testConnect(t T) {
 		t.Fatal("refreshed again")
 	}
 
-	webtest.New(t, e.router).Bearer(string(fresh)).Get("/mcp").Status(http.StatusOK)
+	webtest.New(t, e.router).Bearer(fresh.Reveal()).Get("/mcp").Status(http.StatusOK)
 	if list, err := e.svc.Connector.Connections(ctx, "u1"); err != nil || len(list) != 1 || list[0].Resource != mcpURL {
 		t.Fatalf("Connections = %+v, %v", list, err)
 	}
@@ -467,7 +467,7 @@ func (e *env) callback(t testing.TB, loc *url.URL, q url.Values) error {
 // no client at all.
 func (s *suite) testFakeServer(t T) {
 	e := s.connector(t, map[string]any{"OAuthConnectorRegistration": true},
-		oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", "s3cret"),
+		oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.NewSecret("s3cret")),
 		oauth.Pair("https://api.fake/r2", "https://as2.fake"), oauth.Pair("https://api.fake/r3", "https://as3.fake"),
 		oauth.Pair("https://api.fake/r4", "https://as4.fake"), oauth.Pair("https://api.fake/r5", "https://as5.fake"), oauth.Pair("https://api.fake/r6", "https://as6.fake"),
 		oauth.Pair("https://api.fake/r7", "https://as7.fake"), oauth.Pair("https://api.fake/r9", "https://as9.fake"))
@@ -633,7 +633,7 @@ func (s *suite) testFakeServer(t T) {
 // connection, a server error keeps it, a token for another audience drops
 // it, and a connection with no refresh token keeps its token to its end.
 func (s *suite) testRefreshes(t T) {
-	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	as := newFake("as.fake")
 	e.docs.host("as.fake", as)
 	ctx := t.Context()
@@ -657,7 +657,7 @@ func (s *suite) testRefreshes(t T) {
 	}
 
 	// A new token and no refresh token: the old refresh token is kept.
-	if tok, err := refreshWith(http.StatusOK, map[string]any{"access_token": "at2", "token_type": "Bearer"}); err != nil || tok != "at2" || as.forms[1].Get("refresh_token") != "rt1" {
+	if tok, err := refreshWith(http.StatusOK, map[string]any{"access_token": "at2", "token_type": "Bearer"}); err != nil || tok.Reveal() != "at2" || as.forms[1].Get("refresh_token") != "rt1" {
 		t.Fatalf("refresh = %q, %v", tok, err)
 	}
 
@@ -671,7 +671,7 @@ func (s *suite) testRefreshes(t T) {
 	}
 
 	// A process whose metadata is not kept and cannot fetch it: an error.
-	other := s.setupOn(t, e.d, connectorFields(nil), oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	other := s.setupOn(t, e.d, connectorFields(nil), oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	other.docs.host("as.fake", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	e.expire(t)
 	if _, err := other.svc.Connector.Source("u1", "https://api.fake/r").Token(ctx); err == nil || isConsent(err) {
@@ -723,7 +723,7 @@ func (s *suite) testRefreshes(t T) {
 		return http.StatusOK, map[string]any{"access_token": "only", "token_type": "Bearer", "expires_in": 30}
 	}
 	connect()
-	if tok, err := src.Token(ctx); err != nil || tok != "only" {
+	if tok, err := src.Token(ctx); err != nil || tok.Reveal() != "only" {
 		t.Fatalf("Token = %q, %v", tok, err)
 	}
 
@@ -749,7 +749,7 @@ func (s *suite) testRefreshes(t T) {
 	// Disconnect of a connection whose server is gone still deletes it.
 	as.token = nil
 	connect()
-	gone := s.setupOn(t, e.d, connectorFields(nil), oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	gone := s.setupOn(t, e.d, connectorFields(nil), oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	gone.docs.host("as.fake", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	if err := gone.svc.Connector.Disconnect(ctx, "u1", "https://api.fake/r"); err != nil || !strings.Contains(gone.logs.String(), "tokens not revoked") {
 		t.Fatalf("Disconnect = %v, logs %s", err, gone.logs.String())
@@ -812,7 +812,7 @@ func (s *suite) testUserRefused(t T) {
 	}
 
 	// A source of a resource that is not canonical.
-	for _, src := range []oauth.Source{e.svc.Connector.Source("u1", "http://api.test"), e.svc.Connector.Service("https://api.test/"), oauth.Static("api.test", "k")} {
+	for _, src := range []oauth.Source{e.svc.Connector.Source("u1", "http://api.test"), e.svc.Connector.Service("https://api.test/"), oauth.Static("api.test", config.NewSecret("k"))} {
 		if _, err := src.Token(ctx); err == nil {
 			t.Errorf("Token of %q = nil", src.Resource())
 		}
@@ -823,7 +823,7 @@ func (s *suite) testUserRefused(t T) {
 // issuer as the Registered client, kept until it nears its end, Refused,
 // a token for another audience, and a resource with no Pair.
 func (s *suite) testService(t T) {
-	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "svc", "s3cret"))
+	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "svc", config.NewSecret("s3cret")))
 	as := newFake("as.fake")
 	e.docs.host("as.fake", as)
 	ctx := t.Context()
@@ -831,7 +831,7 @@ func (s *suite) testService(t T) {
 
 	// Fetched once, kept.
 	for range 2 {
-		if tok, err := src.Token(ctx); err != nil || tok != "at-client_credentials" || src.Resource() != "https://api.fake/r" {
+		if tok, err := src.Token(ctx); err != nil || tok.Reveal() != "at-client_credentials" || src.Resource() != "https://api.fake/r" {
 			t.Fatalf("Token = %q, %v", tok, err)
 		}
 	}
@@ -844,11 +844,11 @@ func (s *suite) testService(t T) {
 	// drops it, the next Token fetches, and a 401 of no invalid_token or a
 	// 403 need consent.
 	resp := &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Www-Authenticate": {`Bearer error="invalid_token"`}}}
-	if err := src.Refused(ctx, "other", resp); err != nil {
+	if err := src.Refused(ctx, config.NewSecret("other"), resp); err != nil {
 		t.Fatalf("401 of another token = %v", err)
 	}
 
-	if err := src.Refused(ctx, "at-client_credentials", resp); err != nil {
+	if err := src.Refused(ctx, config.NewSecret("at-client_credentials"), resp); err != nil {
 		t.Fatalf("first 401 = %v", err)
 	}
 
@@ -885,7 +885,7 @@ func (s *suite) testService(t T) {
 	}
 
 	e.docs.host("as.fake", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
-	e2 := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "svc", ""))
+	e2 := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "svc", config.Secret{}))
 	e2.docs.host("as.fake", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	if _, err := e2.svc.Connector.Service("https://api.fake/r").Token(ctx); err == nil {
 		t.Fatal("Service with no server")
@@ -906,7 +906,7 @@ func (s *suite) testCoalesce(t T) {
 	}
 
 	wg.Wait()
-	if e.docs.count(iss+"/oauth/token") != calls+1 || toks[0] == "" || slices.ContainsFunc(toks, func(s config.Secret) bool { return s != toks[0] }) {
+	if e.docs.count(iss+"/oauth/token") != calls+1 || toks[0].Reveal() == "" || slices.ContainsFunc(toks, func(s config.Secret) bool { return s != toks[0] }) {
 		t.Fatalf("%d refreshes, tokens %v", e.docs.count(iss+"/oauth/token")-calls, len(slices.Compact(toks)))
 	}
 }
@@ -916,7 +916,7 @@ func (s *suite) testCoalesce(t T) {
 // and one whose connection goes while it waits needs consent.
 func (s *suite) testLease(t T) {
 	t.Bubble(func(t T) {
-		key := map[string]any{"AppKey": config.Secret(crypt.NewKey())}
+		key := map[string]any{"AppKey": config.NewSecret(crypt.NewKey())}
 		a := s.connector(t, key, oauth.Pair(mcpURL, iss))
 		b := s.setupOn(t, a.d, connectorFields(key), oauth.Pair(mcpURL, iss))
 		a.connect(t, mcpURL, nil)
@@ -931,7 +931,7 @@ func (s *suite) testLease(t T) {
 		wg.Go(func() { ta, _ = a.svc.Connector.Source("u1", mcpURL).Token(ctx) })
 		wg.Go(func() { tb, _ = b.svc.Connector.Source("u1", mcpURL).Token(ctx) })
 		wg.Wait()
-		if refreshes() != before+1 || ta == "" || ta != tb {
+		if refreshes() != before+1 || ta.Reveal() == "" || ta != tb {
 			t.Fatalf("%d refreshes, same token %v", refreshes()-before, ta == tb)
 		}
 
@@ -1152,7 +1152,7 @@ func (s *suite) testConnectorDBError(t T) {
 // testTabs checks the start cookie waits for several connects: two tabs
 // each finish, and the oldest of six is dropped.
 func (s *suite) testTabs(t T) {
-	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	e.docs.host("as.fake", newFake("as.fake"))
 	ok := url.Values{"code": {"c"}, "iss": {"https://as.fake"}}
 
@@ -1182,8 +1182,8 @@ func (s *suite) testTabs(t T) {
 // testBackoff checks a server whose metadata cannot be fetched costs one
 // round a minute, from Start and from refresh alike.
 func (s *suite) testBackoff(t T) {
-	key := map[string]any{"AppKey": config.Secret(crypt.NewKey())}
-	e := s.connector(t, key, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	key := map[string]any{"AppKey": config.NewSecret(crypt.NewKey())}
+	e := s.connector(t, key, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	as := newFake("as.fake")
 	e.docs.host("as.fake", as)
 	if err := e.callback(t, e.start(t, "https://api.fake/r", nil), url.Values{"code": {"c"}, "iss": {"https://as.fake"}}); err != nil {
@@ -1191,7 +1191,7 @@ func (s *suite) testBackoff(t T) {
 	}
 
 	// A second process, its cache empty, with the server down.
-	down := s.setupOn(t, e.d, connectorFields(key), oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	down := s.setupOn(t, e.d, connectorFields(key), oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	down.docs.host("as.fake", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
 	for range 20 {
 		if err, _ := down.startDirect("u1", oauth.Challenge{Resource: "https://api.fake/r"}); err == nil {
@@ -1306,7 +1306,7 @@ func (s *suite) testOneRegistration(t T) {
 // testDisconnectRace checks a Disconnect while a refresh runs: the refresh
 // leaves no row, revokes what it got, and needs consent.
 func (s *suite) testDisconnectRace(t T) {
-	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	as := newFake("as.fake")
 	e.docs.host("as.fake", as)
 	if err := e.callback(t, e.start(t, "https://api.fake/r", nil), url.Values{"code": {"c"}, "iss": {"https://as.fake"}}); err != nil {
@@ -1456,7 +1456,7 @@ func (s *suite) testMixUp(t T) {
 // a document is served only for an issuer a Start marked, in any process
 // on the database.
 func (s *suite) testMixUp2(t T) {
-	key := map[string]any{"AppKey": config.Secret(crypt.NewKey())}
+	key := map[string]any{"AppKey": config.NewSecret(crypt.NewKey())}
 	e := s.connector(t, key, oauth.Pair("https://api.honest/r", "https://honest.fake"))
 	other := s.setupOn(t, e.d, connectorFields(key), oauth.Pair("https://api.honest/r", "https://honest.fake"))
 	evil, honest := newFake("evil.fake"), newFake("honest.fake")
@@ -1545,7 +1545,7 @@ func segment(issuer string) string {
 // testBounds checks what a server controls is bounded: scopes, token
 // lives, and an owner's connections.
 func (s *suite) testBounds(t T) {
-	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", ""))
+	e := s.connector(t, nil, oauth.Pair("https://api.fake/r", "https://as.fake"), oauth.Registered("https://as.fake", "conf", config.Secret{}))
 	as := newFake("as.fake")
 	e.docs.host("as.fake", as)
 	ctx := t.Context()
@@ -1579,7 +1579,7 @@ func (s *suite) testBounds(t T) {
 	src := e.svc.Connector.Source("u1", "https://api.fake/r")
 	calls := as.calls
 	for range 3 {
-		if tok, err := src.Token(ctx); err != nil || tok != "short" {
+		if tok, err := src.Token(ctx); err != nil || tok.Reveal() != "short" {
 			t.Fatalf("Token = %q, %v", tok, err)
 		}
 	}

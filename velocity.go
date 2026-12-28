@@ -303,7 +303,7 @@ func New(ctx context.Context, cfg any) (*App, error) {
 	}
 
 	// Build the database when DBURL names one. It connects on first use.
-	if st.db.URL != "" {
+	if st.db.URL != (config.Secret{}) {
 		if a.DB, err = dbhook.New.(func(db.Config) (*db.DB, error))(st.db); err != nil {
 			errs = append(errs, noDriver(v, err, "DBURL", "[secret]", db.ErrNoDriver))
 		}
@@ -311,7 +311,7 @@ func New(ctx context.Context, cfg any) (*App, error) {
 
 	// Build the keyring when the app has a key; it seals file links.
 	var links storage.Signer
-	if st.key.Key != "" {
+	if st.key.Key != (config.Secret{}) {
 		if a.Keys, err = crypt.New(st.key); err != nil {
 			errs = append(errs, appError(v, err))
 		} else {
@@ -342,7 +342,7 @@ func New(ctx context.Context, cfg any) (*App, error) {
 	// the keyring, so the app must have a key; a bad key is reported above.
 	if declares(v, "SessionDriver") {
 		switch {
-		case st.key.Key == "":
+		case st.key.Key == config.Secret{}:
 			errs = append(errs, &config.Error{Err: fmt.Errorf("%w: set %s; sessions are sealed with it", config.ErrRequired, a.keyEnv), Field: "AppKey"})
 		case a.Keys != nil:
 			if a.Sessions, err = session.New(st.session, a.Keys); err != nil {
@@ -821,7 +821,7 @@ func envValue(v reflect.Value) string {
 		}
 
 		return strings.Join(items, ",")
-	case v.Kind() == reflect.String && v.String() == "":
+	case v.IsZero() && (v.Kind() == reflect.String || v.Type() == reflect.TypeFor[config.Secret]()):
 		return ""
 	}
 
@@ -852,12 +852,12 @@ func rangeList(app reflect.Value, pkg, field string, ranges []string, errs []err
 // appends an error when a pair has no = or no key. The error shows the
 // value as [secret].
 func headerList(app reflect.Value, s config.Secret, errs []error) (map[string]string, []error) {
-	if strings.TrimSpace(string(s)) == "" {
+	if strings.TrimSpace(s.Reveal()) == "" {
 		return nil, errs
 	}
 
 	h := map[string]string{}
-	for pair := range strings.SplitSeq(string(s), ",") {
+	for pair := range strings.SplitSeq(s.Reveal(), ",") {
 		k, val, ok := strings.Cut(pair, "=")
 		k = strings.TrimSpace(k)
 		if !ok || k == "" {

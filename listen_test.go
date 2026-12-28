@@ -56,7 +56,7 @@ func listenConfig(addr string) any {
 		StorageDriver string
 		SessionDriver string
 		AppKey        config.Secret
-	}{addr, "error", "memory", "local", "cookie", config.Secret(crypt.NewKey())}
+	}{addr, "error", "memory", "local", "cookie", config.NewSecret(crypt.NewKey())}
 }
 
 // listening is an app listening in the background.

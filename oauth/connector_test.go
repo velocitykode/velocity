@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/httpclient"
 	"go.vel.build/velocity/internal/apptest"
 	"go.vel.build/velocity/internal/testkit"
@@ -119,7 +120,7 @@ func TestFlights(t *testing.T) {
 // TestConnectorBits checks revocation with no endpoint sends nothing, and
 // the app's Name names the client.
 func TestConnectorBits(t *testing.T) {
-	testConnector(t).revokeAt(t.Context(), "", tokenAnswer{Access: "a"}, "c", "")
+	testConnector(t).revokeAt(t.Context(), "", tokenAnswer{Access: "a"}, "c", config.Secret{})
 	if n := appName(apptest.New(t, nil, map[string]any{"Name": "shop"})); n != "shop" {
 		t.Fatalf("appName = %q", n)
 	}
@@ -252,7 +253,7 @@ func TestTokenCallNoRedirect(t *testing.T) {
 
 	c := testConnector(t)
 	c.client = hc
-	_, err = c.tokenCall(t.Context(), "https://as.test/token", url.Values{"grant_type": {"refresh_token"}}, "cid", "secret")
+	_, err = c.tokenCall(t.Context(), "https://as.test/token", url.Values{"grant_type": {"refresh_token"}}, "cid", config.NewSecret("secret"))
 	if tr, ok := errors.AsType[*tokenRefused](err); !ok || tr.status != http.StatusFound || elsewhere.Load() != 0 {
 		t.Fatalf("token call = %v, elsewhere %d", err, elsewhere.Load())
 	}

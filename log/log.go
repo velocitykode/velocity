@@ -33,13 +33,19 @@
 // A line written inside a trace, once package trace runs, also has trace_id
 // and span_id, after the pairs.
 //
-// A value under a key such as authorization, cookie, password, token, secret,
-// jwt or api_key, or one ending in _token or _secret, in snake or camel case,
-// is written as [secret], as are the secret fields of an http.Header or a
-// map of headers, and the user info and secret query values of a URL in a
-// string. A logged *http.Request shows its method and path only. A string or
-// error value has its line breaks, ESC and other control or format
-// characters escaped, and is cut at 8 KiB; a line is cut at 64 KiB.
+// A value under a key such as authorization, cookie, password, token,
+// secret, jwt or api_key, or one ending in _token or _secret, in snake or
+// camel case, is written as [secret], as are the secret fields of an
+// http.Header or a map of headers, and the user info and secret query values
+// of a URL in a string. A config.Secret is [secret] wherever it is. A logged
+// *http.Request shows its method and path only. A string or error value has
+// its line breaks, ESC and other control or format characters escaped, and
+// is cut at 8 KiB; a line is cut at 64 KiB.
+//
+// Hide a value with a config.Secret, not with a method of a type of your
+// own: a string type is written as its text, whatever its String or
+// MarshalText says, and in a struct or a list a type is asked only as
+// log/slog asks it.
 package log
 
 import (

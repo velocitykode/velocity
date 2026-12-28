@@ -128,10 +128,10 @@ func (s *failingSource) Resource() string { return testURL }
 
 func (s *failingSource) Token(context.Context) (config.Secret, error) {
 	if int(s.n.Add(1)) > s.after {
-		return "", errors.New("no more tokens")
+		return config.Secret{}, errors.New("no more tokens")
 	}
 
-	return "t", nil
+	return config.NewSecret("t"), nil
 }
 
 func (s *failingSource) Refused(context.Context, config.Secret, *http.Response) error { return nil }
@@ -144,7 +144,7 @@ func TestClientListenRefused(t *testing.T) {
 	s.send = func(_ context.Context, o Outgoing, yield func(Incoming, error) bool) {
 		switch {
 		case discoverModern(o, yield):
-		case o.Token == "t2":
+		case o.Token.Reveal() == "t2":
 			if yield(Incoming{Method: "notifications/tools/list_changed"}, nil) {
 				yield(Incoming{Method: "notifications/cancelled"}, nil)
 			}
@@ -153,7 +153,7 @@ func TestClientListenRefused(t *testing.T) {
 		}
 	}
 
-	c := over(t, s, Token(oauth.Static(testURL, "t0")))
+	c := over(t, s, Token(oauth.Static(testURL, config.NewSecret("t0"))))
 	if _, err := c.Discover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestMarksBounded(t *testing.T) {
 	}
 
 	// A copy keeps its own marks.
-	cp, _ := c.WithToken(oauth.Static(testURL, "other"))
+	cp, _ := c.WithToken(oauth.Static(testURL, config.NewSecret("other")))
 	if cp.marksOf("marked") != nil {
 		t.Fatalf("copy marks = %v", cp.marks.by)
 	}
@@ -434,8 +434,8 @@ func TestDiscoverPerCredential(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	a := connectTo(t, f, Token(oauth.Static(testURL, "a")))
-	b, _ := a.WithToken(oauth.Static(testURL, "b"))
+	a := connectTo(t, f, Token(oauth.Static(testURL, config.NewSecret("a"))))
+	b, _ := a.WithToken(oauth.Static(testURL, config.NewSecret("b")))
 	if si, err := a.Discover(ctx); err != nil || si.Server.Name != "for a" {
 		t.Fatalf("a = %+v %v", si, err)
 	}
@@ -454,32 +454,32 @@ func TestDiscoverPerCredential(t *testing.T) {
 
 	// A public answer is shared across tokens only with SharePublic.
 	scope = "public"
-	pa := connectTo(t, f, Token(oauth.Static(testURL, "a")), SharePublic())
+	pa := connectTo(t, f, Token(oauth.Static(testURL, config.NewSecret("a"))), SharePublic())
 	if _, err := pa.Discover(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	pb, _ := pa.WithToken(oauth.Static(testURL, "b"))
+	pb, _ := pa.WithToken(oauth.Static(testURL, config.NewSecret("b")))
 	if si, err := pb.Discover(ctx); err != nil || si.Server.Name != "for a" {
 		t.Fatalf("public = %+v %v", si, err)
 	}
 
 	// Without a ttl every Discover asks; a failure is the error.
 	ttl = 0
-	n := connectTo(t, f, Token(oauth.Static(testURL, "a")))
+	n := connectTo(t, f, Token(oauth.Static(testURL, config.NewSecret("a"))))
 	_, _ = n.Discover(ctx)
 	sent = f.count("server/discover")
 	if _, err := n.Discover(ctx); err != nil || f.count("server/discover") != sent+1 {
 		t.Fatalf("uncached = %v", err)
 	}
 
-	bad, _ := n.WithToken(oauth.Static(testURL, "bad"))
+	bad, _ := n.WithToken(oauth.Static(testURL, config.NewSecret("bad")))
 	if _, err := bad.Discover(ctx); !isStatus(err, http.StatusInternalServerError) {
 		t.Fatalf("bad = %v", err)
 	}
 
 	// A token that fails before the cache is read is the error.
-	nt := connectTo(t, f, Token(oauth.Static(testURL, "a")))
+	nt := connectTo(t, f, Token(oauth.Static(testURL, config.NewSecret("a"))))
 	_, _ = nt.Discover(ctx)
 	nt.src = &failingSource{}
 	if _, err := nt.Discover(ctx); err == nil || !strings.Contains(err.Error(), "no more tokens") {

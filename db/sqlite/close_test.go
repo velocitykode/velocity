@@ -30,7 +30,7 @@ func TestCloseOrder(t *testing.T) {
 		StorageDriver string
 		StorageDir    string
 		DBURL         config.Secret
-	}{[]string{"file"}, logFile, "memory", "local", dir, config.Secret("sqlite://" + escape.Replace(filepath.Join(dir, "app.db")))}
+	}{[]string{"file"}, logFile, "memory", "local", dir, config.NewSecret("sqlite://" + escape.Replace(filepath.Join(dir, "app.db")))}
 	app, err := velocity.New(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

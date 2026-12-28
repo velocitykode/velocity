@@ -48,7 +48,7 @@ func TestRedisOptions(t *testing.T) {
 			}
 		}
 
-		if opts.Addr != tc.addr || opts.User != tc.user || opts.Password != tc.pass || opts.DB != tc.db || sni != tc.sni {
+		if opts.Addr != tc.addr || opts.User != tc.user || opts.Password.Reveal() != tc.pass || opts.DB != tc.db || sni != tc.sni {
 			t.Errorf("%s = %+v, want %+v", tc.url, opts, tc)
 		}
 

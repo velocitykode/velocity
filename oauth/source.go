@@ -53,7 +53,7 @@ func (s staticSource) Resource() string { return s.resource }
 // Token returns the token, for a canonical resource only.
 func (s staticSource) Token(context.Context) (config.Secret, error) {
 	if _, ok := canonicalURL(s.resource); !ok {
-		return "", errSourceResource
+		return config.Secret{}, errSourceResource
 	}
 
 	return s.token, nil
@@ -119,7 +119,7 @@ type userSource struct {
 	// token Token gave last, last.
 	mu       sync.Mutex
 	refusals int
-	last     string
+	last     config.Secret
 }
 
 // Resource returns the resource.
@@ -132,7 +132,7 @@ func (s *userSource) Token(ctx context.Context) (config.Secret, error) {
 	// A canonical resource only.
 	c := s.c
 	if _, ok := canonicalURL(s.resource); !ok {
-		return "", errSourceResource
+		return config.Secret{}, errSourceResource
 	}
 
 	// The kept token, while it has long enough; else refresh it, once
@@ -141,25 +141,26 @@ func (s *userSource) Token(ctx context.Context) (config.Secret, error) {
 	var v string
 	switch {
 	case err != nil:
-		return "", err
+		return config.Secret{}, err
 	case !found:
-		return "", &ConsentNeeded{Owner: s.owner, Resource: s.resource}
+		return config.Secret{}, &ConsentNeeded{Owner: s.owner, Resource: s.resource}
 	case !c.due(t.ExpiresAt, t.UpdatedAt):
 		v = c.opened(t).Access
 	default:
 		if v, err = c.refreshes.do(ctx, flightKey{kind: "refresh", owner: s.owner, resource: s.resource}, func(ctx context.Context) (string, error) { return c.leased(ctx, s.owner, s.resource) }); err != nil {
-			return "", err
+			return config.Secret{}, err
 		}
 	}
 
 	// A new token starts its 401s afresh.
+	token := config.NewSecret(v)
 	s.mu.Lock()
-	if v != s.last {
-		s.last, s.refusals = v, 0
+	if token != s.last {
+		s.last, s.refusals = token, 0
 	}
 	s.mu.Unlock()
 
-	return config.Secret(v), nil
+	return token, nil
 }
 
 // Refused takes the resource's 401 or 403. A refusal of a token Token no
@@ -171,7 +172,7 @@ func (s *userSource) Refused(ctx context.Context, token config.Secret, resp *htt
 	// A token that is no longer the current one: nothing to mark.
 	ch, _ := ReadChallenge(s.resource, resp)
 	s.mu.Lock()
-	stale := string(token) != s.last
+	stale := token != s.last
 	s.mu.Unlock()
 	if stale && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 		return nil
@@ -358,7 +359,7 @@ type serviceSource struct {
 	scopes   []string
 	// mu guards token, kept, expires and refusals.
 	mu            sync.Mutex
-	token         string
+	token         config.Secret
 	kept, expires time.Time
 	refusals      int
 }
@@ -371,20 +372,20 @@ func (s *serviceSource) Resource() string { return s.resource }
 func (s *serviceSource) Token(ctx context.Context) (config.Secret, error) {
 	// The kept token, while it has long enough.
 	if _, ok := canonicalURL(s.resource); !ok {
-		return "", errSourceResource
+		return config.Secret{}, errSourceResource
 	}
 
 	s.mu.Lock()
 	tok, kept, exp := s.token, s.kept, s.expires
 	s.mu.Unlock()
-	if tok != "" && !s.c.due(exp, kept) {
-		return config.Secret(tok), nil
+	if tok != (config.Secret{}) && !s.c.due(exp, kept) {
+		return tok, nil
 	}
 
 	// Else fetch one.
 	v, err := s.c.refreshes.do(ctx, flightKey{kind: "service", resource: s.resource, scopes: strings.Join(s.scopes, " ")}, s.fetch)
 
-	return config.Secret(v), err
+	return config.NewSecret(v), err
 }
 
 // fetch gets a token with the client credentials grant (RFC 6749, section
@@ -423,7 +424,7 @@ func (s *serviceSource) fetch(ctx context.Context) (string, error) {
 	// Keep it; a new token starts its 401s afresh.
 	at := time.Now()
 	s.mu.Lock()
-	s.token, s.kept, s.expires, s.refusals = tr.Access, at, expiry(at, tr), 0
+	s.token, s.kept, s.expires, s.refusals = config.NewSecret(tr.Access), at, expiry(at, tr), 0
 	s.mu.Unlock()
 
 	return tr.Access, nil
@@ -439,7 +440,7 @@ func (s *serviceSource) Refused(_ context.Context, token config.Secret, resp *ht
 	defer s.mu.Unlock()
 
 	switch {
-	case string(token) != s.token:
+	case token != s.token:
 		return nil
 	case resp.StatusCode == http.StatusUnauthorized && ch.Error == "invalid_token":
 		s.refusals++

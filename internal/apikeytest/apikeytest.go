@@ -133,7 +133,7 @@ func (s *suite) setup(t testing.TB, cfg apikey.Config) *env {
 	}
 
 	e.r.Handle("GET /who", e.who, auth.Middleware(e.keys), auth.Required)
-	admin := auth.Middleware(token.New("admin-secret-0123456789abcdef0123456789abcdef", "admin"))
+	admin := auth.Middleware(token.New(config.NewSecret("admin-secret-0123456789abcdef0123456789abcdef"), "admin"))
 	e.r.Handle("POST /keys", func(w http.ResponseWriter, r *http.Request) error {
 		_, plain, err := e.keys.Create(r.Context(), e.d, "u1", apikey.Options{Name: "made in a request"})
 		if err != nil {
@@ -153,7 +153,7 @@ func (s *suite) setup(t testing.TB, cfg apikey.Config) *env {
 
 		return e.who(w, r)
 	}, auth.Middleware(e.keys), auth.Required)
-	e.r.Handle("GET /first", e.who, auth.Middleware(auth.First(e.keys, token.New("shared-0123456789abcdef0123456789abcdef", "api"))), auth.Required)
+	e.r.Handle("GET /first", e.who, auth.Middleware(auth.First(e.keys, token.New(config.NewSecret("shared-0123456789abcdef0123456789abcdef"), "api"))), auth.Required)
 
 	return e
 }
@@ -173,7 +173,7 @@ func (s *suite) migrated(t testing.TB) *db.DB {
 func (s *suite) openDB(t testing.TB, url string) *db.DB {
 	t.Helper()
 	dbs := db.DefaultConfig()
-	dbs.URL = config.Secret(url)
+	dbs.URL = config.NewSecret(url)
 	d, err := dbhook.Open.(func(context.Context, db.Config) (*db.DB, error))(t.Context(), dbs)
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +267,7 @@ func command(t testing.TB, url string, args ...string) error {
 		StorageDriver string
 		StorageDir    string
 		DBURL         config.Secret
-	}{[]string{"file"}, filepath.Join(t.TempDir(), "app.log"), "memory", "local", t.TempDir(), config.Secret(url)}
+	}{[]string{"file"}, filepath.Join(t.TempDir(), "app.log"), "memory", "local", t.TempDir(), config.NewSecret(url)}
 
 	app, err := velocity.New(t.Context(), cfg)
 	if err != nil {

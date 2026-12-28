@@ -78,7 +78,7 @@ func appRouter(t *testing.T, sink io.Writer) *web.Router {
 func appKeys(t *testing.T) *crypt.Keyring {
 	t.Helper()
 
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func appJWT(t *testing.T) *jwt.Driver {
 	t.Helper()
 
 	j, err := jwt.New(jwt.Config{
-		Key:      config.Secret(base64.StdEncoding.EncodeToString(jwtSeed)),
+		Key:      config.NewSecret(base64.StdEncoding.EncodeToString(jwtSeed)),
 		Issuer:   "https://shop.test",
 		Audience: "shop-api",
 		TTL:      15 * time.Minute,

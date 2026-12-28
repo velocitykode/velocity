@@ -195,7 +195,7 @@ func init() { db.Register(fakeDB{}) }
 func TestAfterCommit(t *testing.T) {
 	s, _ := newServer(t, nil)
 	lg, _ := log.NewWriter(log.Config{Format: "text", Level: "debug"}, &lines{})
-	d := apptest.New(t, lg, map[string]any{"DBURL": config.Secret("test-mcp://x")}).DB
+	d := apptest.New(t, lg, map[string]any{"DBURL": config.NewSecret("test-mcp://x")}).DB
 	got, _ := listen(t, t.Context(), s, Filter{Tools: true, Prompts: true})
 	waitWatches(s, 1)
 

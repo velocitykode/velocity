@@ -218,14 +218,14 @@ func buildIssuer(app *velocity.App, cfg Config, keys []issuerKey, base string) *
 // issuerKeys returns the keys of seeds, each the standard base64, with
 // padding, of a 32-byte Ed25519 seed, as auth/jwt takes its key.
 func issuerKeys(seeds []config.Secret) ([]issuerKey, error) {
-	bad := config.Invalid("oauth", "IssuerKeys", config.Secret(""), "must be one or more standard base64 32-byte Ed25519 seeds, none all zero, none twice")
+	bad := config.Invalid("oauth", "IssuerKeys", config.Secret{}, "must be one or more standard base64 32-byte Ed25519 seeds, none all zero, none twice")
 	if len(seeds) == 0 {
 		return nil, bad
 	}
 
 	var keys []issuerKey
 	for _, s := range seeds {
-		seed, err := base64.StdEncoding.Strict().DecodeString(string(s))
+		seed, err := base64.StdEncoding.Strict().DecodeString(s.Reveal())
 		if err != nil || len(seed) != ed25519.SeedSize || [ed25519.SeedSize]byte(seed) == [ed25519.SeedSize]byte{} {
 			return nil, bad
 		}

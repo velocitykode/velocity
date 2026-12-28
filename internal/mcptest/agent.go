@@ -68,7 +68,7 @@ func quiet(t testing.TB) *log.Logger {
 // appOn returns an app on a new database with every table, with fields.
 func (s *suite) appOn(t testing.TB, fields map[string]any) *velocity.App {
 	t.Helper()
-	all := map[string]any{"Name": "shop", "AppKey": config.Secret(crypt.NewKey()), "RateLimitDriver": "memory", "DBURL": config.Secret(s.open(t))}
+	all := map[string]any{"Name": "shop", "AppKey": config.NewSecret(crypt.NewKey()), "RateLimitDriver": "memory", "DBURL": config.NewSecret(s.open(t))}
 	maps.Copy(all, fields)
 
 	app := apptest.New(t, quiet(t), all)
@@ -102,12 +102,12 @@ func (s *suite) testNoDigests(t testing.TB) {
 	t.Cleanup(func() { srv.Close() })
 	_ = srv.Tools(mcp.Func("echo", "Echo.", func(_ context.Context, in appIn) (appIn, error) { return in, nil }))
 	r, _ := web.New(web.DefaultConfig(), quiet(t))
-	r.Handle("POST /mcp", srv.Handler(), auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "u1")), auth.Required)
+	r.Handle("POST /mcp", srv.Handler(), auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "u1")), auth.Required)
 
 	// The app's client of it, on an empty database.
-	app := apptest.New(t, quiet(t), map[string]any{"DBURL": config.Secret(s.open(t))})
+	app := apptest.New(t, quiet(t), map[string]any{"DBURL": config.NewSecret(s.open(t))})
 	const url = "https://remote.test/mcp"
-	c, _ := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(r)), mcp.Token(oauth.Static(url, "tok-0123456789abcdef0123456789abcdef")))
+	c, _ := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(r)), mcp.Token(oauth.Static(url, config.NewSecret("tok-0123456789abcdef0123456789abcdef"))))
 	t.Cleanup(func() { c.Close() })
 
 	const hint = "mcp: table mcp_agent_digests is missing or lacks a column; run ./app mcp table, then ./app db migrate"
@@ -133,7 +133,7 @@ func (s *suite) testAgentDigests(t testing.TB) {
 
 	// A remote server, its echo tool counting runs, behind a token. Its
 	// fixed settings and tool cannot fail here.
-	remote := apptest.New(t, quiet(t), map[string]any{"Name": "remote", "MCPRate": 0, "AppKey": config.Secret(crypt.NewKey())})
+	remote := apptest.New(t, quiet(t), map[string]any{"Name": "remote", "MCPRate": 0, "AppKey": config.NewSecret(crypt.NewKey())})
 	srv, _ := mcp.Open(t.Context(), remote)
 	t.Cleanup(func() { srv.Close() })
 	var ran atomic.Int32
@@ -144,13 +144,13 @@ func (s *suite) testAgentDigests(t testing.TB) {
 	}))
 	r, _ := web.New(web.DefaultConfig(), quiet(t))
 
-	r.Handle("POST /mcp", srv.Handler(), auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "u1")), auth.Required)
+	r.Handle("POST /mcp", srv.Handler(), auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "u1")), auth.Required)
 
 	// The app: its client of the remote server and its agent's ai client,
 	// whose fixed settings cannot fail here.
 	app := s.appOn(t, nil)
 	const url = "https://remote.test/mcp"
-	c, _ := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(r)), mcp.Token(oauth.Static(url, "tok-0123456789abcdef0123456789abcdef")))
+	c, _ := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(r)), mcp.Token(oauth.Static(url, config.NewSecret("tok-0123456789abcdef0123456789abcdef"))))
 	t.Cleanup(func() { c.Close() })
 	model := script.New(script.Call("r_echo", `{"app":"a1"}`), script.Text("done"), script.Call("r_echo", `{"app":"a2"}`), script.Text("refused"), script.Call("r_echo", `{"app":"a3"}`))
 	aic, _ := ai.NewClient(app, model)
@@ -278,7 +278,7 @@ func (s *suite) testAgentDigests(t testing.TB) {
 func (s *suite) testResumeStuck(t testing.TB) {
 	// A remote server that answers nothing while stuck. Its fixed settings
 	// and tool cannot fail here.
-	remote := apptest.New(t, quiet(t), map[string]any{"Name": "remote", "MCPRate": 0, "AppKey": config.Secret(crypt.NewKey())})
+	remote := apptest.New(t, quiet(t), map[string]any{"Name": "remote", "MCPRate": 0, "AppKey": config.NewSecret(crypt.NewKey())})
 	srv, _ := mcp.Open(t.Context(), remote)
 	t.Cleanup(func() { srv.Close() })
 	var ran atomic.Int32
@@ -288,7 +288,7 @@ func (s *suite) testResumeStuck(t testing.TB) {
 		return in, nil
 	}))
 	r, _ := web.New(web.DefaultConfig(), quiet(t))
-	r.Handle("POST /mcp", srv.Handler(), auth.Middleware(token.New("tok-0123456789abcdef0123456789abcdef", "u1")), auth.Required)
+	r.Handle("POST /mcp", srv.Handler(), auth.Middleware(token.New(config.NewSecret("tok-0123456789abcdef0123456789abcdef"), "u1")), auth.Required)
 
 	// asked hears of each request that finds it stuck.
 	var stuck atomic.Bool
@@ -309,7 +309,7 @@ func (s *suite) testResumeStuck(t testing.TB) {
 	app := s.appOn(t, nil)
 	const url = "https://remote.test/mcp"
 	used := func(m *script.Model) (ai.Agent, *ai.Client, *ai.Result[string]) {
-		c, _ := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(gate)), mcp.Token(oauth.Static(url, "tok-0123456789abcdef0123456789abcdef")),
+		c, _ := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(gate)), mcp.Token(oauth.Static(url, config.NewSecret("tok-0123456789abcdef0123456789abcdef"))),
 			mcp.Configure(func(cfg *mcp.ClientConfig) { cfg.MaxTTL = 0 }))
 		t.Cleanup(func() { c.Close() })
 		tools, err := c.AgentTools(t.Context(), mcp.Expose{Prefix: "r"})
@@ -415,7 +415,7 @@ func (s *suite) testRestartWaits(t testing.TB) {
 	// The client calls it.
 	const url = "https://example.test/mcp"
 	c, _ := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(app.Web)),
-		mcp.Token(oauth.Static(url, config.Secret(key))))
+		mcp.Token(oauth.Static(url, config.NewSecret(key))))
 
 	res, err := c.Call(t.Context(), "restart_app", map[string]any{"app": "a1"})
 	if err != nil {

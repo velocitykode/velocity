@@ -137,7 +137,7 @@ type sharedConfig struct {
 func ExampleParse_sharedKey() {
 	for _, environ := range [][]string{nil, {"FORMAT=xml", "APP_KEY=abc"}} {
 		cfg, err := config.Parse[sharedConfig](environ)
-		fmt.Printf("%q %q %q %v\n", cfg.Audit, cfg.Log, string(cfg.AppKey), err)
+		fmt.Printf("%q %q %q %v\n", cfg.Audit, cfg.Log, cfg.AppKey.Reveal(), err)
 	}
 	// Output:
 	// "plain" "json" "" <nil>

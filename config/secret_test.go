@@ -10,11 +10,11 @@ import (
 )
 
 // A Secret prints [secret] for every fmt verb, also inside a struct;
-// string(s) gives the value.
+// Reveal gives the value.
 func ExampleSecret_Format() {
 	cfg, _ := config.Parse[appConfig]([]string{"MAIL_FROM=a@b.c", "MAIL_PASSWORD=hunter2"})
 	fmt.Printf("%v %s %d %+v\n", cfg.Mail.Password, cfg.Mail.Password, cfg.Mail.Password, cfg.Mail)
-	fmt.Println(string(cfg.Mail.Password))
+	fmt.Println(cfg.Mail.Password.Reveal())
 	// Output:
 	// [secret] [secret] [secret] {From:a@b.c Password:[secret] Port:587 TimeoutSeconds:10}
 	// hunter2

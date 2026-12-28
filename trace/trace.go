@@ -247,7 +247,7 @@ func start(cfg Config, exp Exporter, holds bool) *Tracer {
 // that did not parse is not printed.
 func shown(u *url.URL, err error) any {
 	if err != nil {
-		return config.Secret("")
+		return config.Secret{}
 	}
 
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
@@ -278,15 +278,15 @@ func check(cfg Config) error {
 	// Headers often carry a token: refuse them over plain http to a host
 	// that is not this machine.
 	if u, err := url.Parse(cfg.Endpoint); err == nil && len(cfg.Headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
-		errs = append(errs, config.Invalid("trace", "Headers", config.Secret("set"), "need an https Endpoint unless the collector is on this machine"))
+		errs = append(errs, config.Invalid("trace", "Headers", config.NewSecret("set"), "need an https Endpoint unless the collector is on this machine"))
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Headers)) {
 		switch {
 		case !token(name):
-			errs = append(errs, config.Invalid("trace", "Headers", config.Secret(name), "has a key that is not a header name"))
+			errs = append(errs, config.Invalid("trace", "Headers", config.NewSecret(name), "has a key that is not a header name"))
 		case strings.ContainsAny(cfg.Headers[name], "\r\n\x00"):
-			errs = append(errs, config.Invalid("trace", "Headers["+name+"]", config.Secret(cfg.Headers[name]), "holds a line break or NUL"))
+			errs = append(errs, config.Invalid("trace", "Headers["+name+"]", config.NewSecret(cfg.Headers[name]), "holds a line break or NUL"))
 		}
 	}
 

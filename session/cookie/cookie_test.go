@@ -18,7 +18,7 @@ func TestDriver(t *testing.T) {
 		t.Errorf("Drivers = %q, want cookie in it", testkit.Imported("session"))
 	}
 
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		t.Fatal(err)
 	}

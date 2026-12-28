@@ -97,7 +97,7 @@ func sseApp(t *testing.T, url, dir string, fields map[string]any) (*velocity.App
 	t.Helper()
 
 	logFile := filepath.Join(t.TempDir(), "app.log")
-	all := map[string]any{"DBURL": config.Secret(url), "DBMigrations": dir, "LogStack": []string{"file"}, "LogFile": logFile, "LogFormat": "json", "SSEDriver": "database", "SSEPoll": 10 * time.Millisecond, "SSEBuffer": 1000}
+	all := map[string]any{"DBURL": config.NewSecret(url), "DBMigrations": dir, "LogStack": []string{"file"}, "LogFile": logFile, "LogFormat": "json", "SSEDriver": "database", "SSEPoll": 10 * time.Millisecond, "SSEBuffer": 1000}
 	maps.Copy(all, fields)
 
 	return apptest.New(t, nil, all), logFile

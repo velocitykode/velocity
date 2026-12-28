@@ -113,7 +113,7 @@ func TestListenLive(t *testing.T) {
 func sessionApp(t *testing.T, driver string) (*Server, *web.Router) {
 	t.Helper()
 	lg, _ := log.NewWriter(log.Config{Format: "text", Level: "debug"}, &lines{})
-	app := apptest.New(t, lg, map[string]any{"MCPRate": 0, "AppKey": config.Secret(crypt.NewKey()), "SessionDriver": driver, "SessionDir": t.TempDir()})
+	app := apptest.New(t, lg, map[string]any{"MCPRate": 0, "AppKey": config.NewSecret(crypt.NewKey()), "SessionDriver": driver, "SessionDir": t.TempDir()})
 	s, err := Open(t.Context(), app)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestRateOwner(t *testing.T) {
 func TestListenJWTExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// A JWT with 3 minutes left listens 3 minutes, not ListenAge.
-		d, err := jwt.New(jwt.Config{Key: config.Secret(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))), Issuer: "i", Audience: "a", TTL: 3 * time.Minute})
+		d, err := jwt.New(jwt.Config{Key: config.NewSecret(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))), Issuer: "i", Audience: "a", TTL: 3 * time.Minute})
 		if err != nil {
 			t.Fatal(err)
 		}

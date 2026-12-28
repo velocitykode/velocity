@@ -89,9 +89,9 @@ func New(cfg Config) (*Driver, error) {
 	// Refuse a key with spaces or line breaks, which the decoder would skip,
 	// then decode the seed.
 	var errs []error
-	seed, err := base64.StdEncoding.Strict().DecodeString(string(cfg.Key))
+	seed, err := base64.StdEncoding.Strict().DecodeString(cfg.Key.Reveal())
 	switch {
-	case strings.ContainsFunc(string(cfg.Key), unicode.IsSpace):
+	case strings.ContainsFunc(cfg.Key.Reveal(), unicode.IsSpace):
 		errs = append(errs, config.Invalid("auth", "Key", cfg.Key, "contains whitespace"))
 	case err != nil || len(seed) != ed25519.SeedSize:
 		errs = append(errs, config.Invalid("auth", "Key", cfg.Key, fmt.Sprintf("must be the base64 of %d bytes", ed25519.SeedSize)))

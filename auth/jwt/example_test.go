@@ -37,7 +37,7 @@ func apiMe(w http.ResponseWriter, r *http.Request) error {
 func ExampleNew() {
 	// The key is the base64 of a 32-byte Ed25519 seed, from the app's config.
 	cfg := jwt.DefaultConfig()
-	cfg.Key = config.Secret(base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
+	cfg.Key = config.NewSecret(base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
 	cfg.Issuer, cfg.Audience = "https://shop.example", "shop-api"
 
 	tokens, err := jwt.New(cfg)

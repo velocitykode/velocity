@@ -612,7 +612,7 @@ func connectAUser(ctx context.Context, app *velocity.App, cfg appConfig, signedI
 func refundWaits(t *testing.T, app *velocity.App, key string) {
 	const url = "https://example.test/mcp"
 	c, err := mcp.Connect(t.Context(), app, url, mcp.Over(mcp.Handler(app.Web)),
-		mcp.Token(oauth.Static(url, config.Secret(key))))
+		mcp.Token(oauth.Static(url, config.NewSecret(key))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +665,7 @@ func demoApp(ctx context.Context) (*velocity.App, error) {
 		RateLimitDriver string
 		LogStack        []string
 		LogLevel        string
-	}{"shop", config.Secret(crypt.NewKey()), "memory", "local", os.TempDir(), "memory", []string{"stderr"}, "error"})
+	}{"shop", config.NewSecret(crypt.NewKey()), "memory", "local", os.TempDir(), "memory", []string{"stderr"}, "error"})
 }
 
 // demoServer opens the app's server with tools, on POST /mcp behind
@@ -692,7 +692,7 @@ func demoServer(ctx context.Context, scopes []string, tools ...mcp.Tool) (*veloc
 
 	const url = "https://example.test/mcp"
 	c, err := mcp.Connect(ctx, app, url, mcp.Over(mcp.Handler(app.Web)),
-		mcp.Token(oauth.Static(url, "k1")),
+		mcp.Token(oauth.Static(url, config.NewSecret("k1"))),
 		mcp.Answer(func(ctx context.Context, in mcp.Input) (mcp.Reply, error) {
 			return mcp.Reply{Action: mcp.Accept, Content: jsontext.Value(`{"size":"m"}`)}, nil
 		}))

@@ -28,7 +28,7 @@ var testNow = time.Unix(1_800_000_000, 0)
 // testConfig returns a valid JWT config.
 func testConfig() Config {
 	cfg := DefaultConfig()
-	cfg.Key = config.Secret(base64.StdEncoding.EncodeToString(testSeed))
+	cfg.Key = config.NewSecret(base64.StdEncoding.EncodeToString(testSeed))
 	cfg.Issuer, cfg.Audience = "https://shop.test", "shop-api"
 
 	return cfg
@@ -82,21 +82,21 @@ func bearer(v string) *http.Request {
 
 func TestNewRefusesBadConfig(t *testing.T) {
 	cases := map[string]func(*Config){
-		"empty key":  func(c *Config) { c.Key = "" },
-		"not base64": func(c *Config) { c.Key = "!!!!" },
+		"empty key":  func(c *Config) { c.Key = config.Secret{} },
+		"not base64": func(c *Config) { c.Key = config.NewSecret("!!!!") },
 		"url alphabet": func(c *Config) {
-			c.Key = config.Secret(base64.URLEncoding.EncodeToString([]byte("\xff\xff\xfe" + string(testSeed[3:]))))
+			c.Key = config.NewSecret(base64.URLEncoding.EncodeToString([]byte("\xff\xff\xfe" + string(testSeed[3:]))))
 		},
 		"line break": func(c *Config) {
 			k := base64.StdEncoding.EncodeToString(testSeed)
-			c.Key = config.Secret(k[:20] + "\n" + k[20:])
+			c.Key = config.NewSecret(k[:20] + "\n" + k[20:])
 		},
-		"no padding": func(c *Config) { c.Key = config.Secret(base64.RawStdEncoding.EncodeToString(testSeed)) },
-		"16 bytes":   func(c *Config) { c.Key = config.Secret(base64.StdEncoding.EncodeToString(testSeed[:16])) },
+		"no padding": func(c *Config) { c.Key = config.NewSecret(base64.RawStdEncoding.EncodeToString(testSeed)) },
+		"16 bytes":   func(c *Config) { c.Key = config.NewSecret(base64.StdEncoding.EncodeToString(testSeed[:16])) },
 		"64 bytes": func(c *Config) {
-			c.Key = config.Secret(base64.StdEncoding.EncodeToString(append(testSeed, testSeed...)))
+			c.Key = config.NewSecret(base64.StdEncoding.EncodeToString(append(testSeed, testSeed...)))
 		},
-		"all zeros":    func(c *Config) { c.Key = config.Secret(base64.StdEncoding.EncodeToString(make([]byte, 32))) },
+		"all zeros":    func(c *Config) { c.Key = config.NewSecret(base64.StdEncoding.EncodeToString(make([]byte, 32))) },
 		"no issuer":    func(c *Config) { c.Issuer = "" },
 		"no audience":  func(c *Config) { c.Audience = "" },
 		"zero ttl":     func(c *Config) { c.TTL = 0 },
@@ -116,7 +116,7 @@ func TestNewRefusesBadConfig(t *testing.T) {
 			}
 
 			// The error never shows the key.
-			if cfg.Key != "" && strings.Contains(err.Error(), string(cfg.Key)) {
+			if cfg.Key.Reveal() != "" && strings.Contains(err.Error(), cfg.Key.Reveal()) {
 				t.Fatalf("error %q shows the key", err)
 			}
 		})
@@ -131,10 +131,10 @@ func TestNewMessages(t *testing.T) {
 		want   string
 	}{
 		{func(c *Config) { *c = DefaultConfig() }, "auth: Key=\"\" must be the base64 of 32 bytes\nauth: Issuer=\"\" must be set\nauth: Audience=\"\" must be set"},
-		{func(c *Config) { c.Key, c.TTL = "", 0 }, "auth: Key=\"\" must be the base64 of 32 bytes\nauth: TTL=0s must be at least 1s"},
-		{func(c *Config) { c.Key = "!!!!" }, "auth: Key=[secret] must be the base64 of 32 bytes"},
-		{func(c *Config) { c.Key = config.Secret(base64.StdEncoding.EncodeToString(make([]byte, 32))) }, "auth: Key=[secret] is all zeros"},
-		{func(c *Config) { c.Key = " " + c.Key }, "auth: Key=[secret] contains whitespace"},
+		{func(c *Config) { c.Key, c.TTL = config.Secret{}, 0 }, "auth: Key=\"\" must be the base64 of 32 bytes\nauth: TTL=0s must be at least 1s"},
+		{func(c *Config) { c.Key = config.NewSecret("!!!!") }, "auth: Key=[secret] must be the base64 of 32 bytes"},
+		{func(c *Config) { c.Key = config.NewSecret(base64.StdEncoding.EncodeToString(make([]byte, 32))) }, "auth: Key=[secret] is all zeros"},
+		{func(c *Config) { c.Key = config.NewSecret(" " + c.Key.Reveal()) }, "auth: Key=[secret] contains whitespace"},
 		{func(c *Config) { c.Issuer = "" }, `auth: Issuer="" must be set`},
 		{func(c *Config) { c.Audience = "" }, `auth: Audience="" must be set`},
 		{func(c *Config) { c.TTL = 500 * time.Millisecond }, "auth: TTL=500ms must be at least 1s"},

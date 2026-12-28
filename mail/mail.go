@@ -334,7 +334,7 @@ func NewStore(app *velocity.App, s Store) (*Mailer, error) {
 // newMailer returns the mailer over s, naming the server's host for spans.
 func newMailer(app *velocity.App, cfg Config, from Address, s Store) *Mailer {
 	m := &Mailer{app: app, store: s, driver: cfg.Driver, from: from, cfg: cfg}
-	if u, err := url.Parse(string(cfg.URL)); err == nil {
+	if u, err := url.Parse(cfg.URL.Reveal()); err == nil {
 		m.host = u.Hostname()
 	}
 

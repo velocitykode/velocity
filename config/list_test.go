@@ -152,7 +152,7 @@ type keyring struct {
 // error for a bad value.
 func TestSecretListHidden(t *testing.T) {
 	cfg, err := config.Parse[keyring]([]string{"KR_KEYS=" + key + "," + key})
-	if err != nil || len(cfg.Keys) != 2 || string(cfg.Keys[1]) != key {
+	if err != nil || len(cfg.Keys) != 2 || cfg.Keys[1].Reveal() != key {
 		t.Fatalf("Parse = %d keys, %v", len(cfg.Keys), err)
 	}
 

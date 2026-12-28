@@ -43,7 +43,7 @@ func (driver) Name() string { return "redis" }
 // dials nothing yet, and fails when the URL or the prefix is not one it can
 // use.
 func (driver) Open(_ context.Context, cfg queue.Config) (queue.Store, error) {
-	opts, err := options(string(cfg.URL))
+	opts, err := options(cfg.URL.Reveal())
 	if err != nil {
 		e := config.Invalid("queue", "URL", cfg.URL, "is not redis:// or rediss://, [user:password@]host[:port][/db], nothing more")
 		e.Err = err
@@ -103,8 +103,9 @@ func options(raw string) (resp.Options, error) {
 	// Take the login, which needs a password, and the database number.
 	if u.User != nil {
 		opts.User = u.User.Username()
-		opts.Password, _ = u.User.Password()
-		if opts.Password == "" {
+		password, _ := u.User.Password()
+		opts.Password = config.NewSecret(password)
+		if password == "" {
 			return resp.Options{}, errURL
 		}
 	}

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.vel.build/velocity/config"
 )
 
 // server is a fake server on 127.0.0.1 that runs handle on each connection.
@@ -164,8 +166,8 @@ func TestHandshake(t *testing.T) {
 		opts Options
 		want []string
 	}{
-		{"user", Options{User: "app", Password: "pw", DB: 3}, []string{"AUTH app pw", "SELECT 3", "PING"}},
-		{"password", Options{Password: "pw"}, []string{"AUTH pw", "PING"}},
+		{"user", Options{User: "app", Password: config.NewSecret("pw"), DB: 3}, []string{"AUTH app pw", "SELECT 3", "PING"}},
+		{"password", Options{Password: config.NewSecret("pw")}, []string{"AUTH pw", "PING"}},
 		{"db", Options{DB: 1}, []string{"SELECT 1", "PING"}},
 		{"none", Options{User: "ignored"}, []string{"PING"}},
 	} {
@@ -198,7 +200,7 @@ func TestHandshakeRefused(t *testing.T) {
 		return "-WRONGPASS bad password " + args[len(args)-1] + "\r\n"
 	}))
 
-	p := pool(t, Options{Addr: s.addr(), Password: "hunter2", MaxConns: 1})
+	p := pool(t, Options{Addr: s.addr(), Password: config.NewSecret("hunter2"), MaxConns: 1})
 	for range 3 {
 		_, err := p.Do(t.Context(), AppendCommand(nil, "PING"), 1)
 		if err != Error("WRONGPASS") || strings.Contains(err.Error(), "hunter2") {
@@ -211,7 +213,7 @@ func TestHandshakeRefused(t *testing.T) {
 // fails the call with an unexpected end.
 func TestHandshakeCut(t *testing.T) {
 	s := serve(t, func(c net.Conn) { _, _ = c.Read(make([]byte, 512)) })
-	p := pool(t, Options{Addr: s.addr(), Password: "pw"})
+	p := pool(t, Options{Addr: s.addr(), Password: config.NewSecret("pw")})
 	if _, err := p.Do(t.Context(), AppendCommand(nil, "PING"), 1); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("Do error = %v, want unexpected EOF", err)
 	}

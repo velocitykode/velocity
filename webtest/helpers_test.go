@@ -72,7 +72,7 @@ func shop(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 
-	keys, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	keys, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func shop(t *testing.T) http.Handler {
 	}, auth.RequireLogin("/login"))
 
 	// The API, on the token.
-	api := r.Group("/api", auth.Middleware(token.New(apiToken, "api")), auth.Required)
+	api := r.Group("/api", auth.Middleware(token.New(config.NewSecret(apiToken), "api")), auth.Required)
 	api.Handle("GET /me", func(w http.ResponseWriter, req *http.Request) error {
 		user, _ := auth.User(req)
 		return web.JSON(w, map[string]string{"id": user})

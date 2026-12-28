@@ -68,7 +68,7 @@ func TestSeedCLI(t *testing.T) {
 			AppKey        config.Secret
 			DBURL         config.Secret
 			DBMigrations  string
-		}{[]string{"file"}, "memory", "local", "cookie", config.Secret(crypt.NewKey()), config.Secret(url), files}
+		}{[]string{"file"}, "memory", "local", "cookie", config.NewSecret(crypt.NewKey()), config.NewSecret(url), files}
 		app, err := velocity.New(ctx, cfg)
 		if err != nil {
 			return err

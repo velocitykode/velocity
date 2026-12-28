@@ -307,7 +307,7 @@ func (c *Client) meta() map[string]any {
 // token returns the token to send now, "" without a source.
 func (c *Client) token(ctx context.Context) (config.Secret, error) {
 	if c.src == nil {
-		return "", nil
+		return config.Secret{}, nil
 	}
 
 	return c.src.Token(ctx)
@@ -315,11 +315,11 @@ func (c *Client) token(ctx context.Context) (config.Secret, error) {
 
 // tokenKey names the credential of tok in the cache without holding it.
 func tokenKey(tok config.Secret) string {
-	if tok == "" {
+	if tok == (config.Secret{}) {
 		return "anonymous"
 	}
 
-	sum := sha256.Sum256([]byte(tok))
+	sum := sha256.Sum256([]byte(tok.Reveal()))
 
 	return hex.EncodeToString(sum[:])
 }
@@ -363,7 +363,7 @@ func (c *Client) sendTok(ctx context.Context, o Outgoing, n notices) (jsontext.V
 	for try := 0; ; try++ {
 		tok, err := c.token(ctx)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", config.Secret{}, err
 		}
 
 		o.Token = tok
@@ -374,7 +374,7 @@ func (c *Client) sendTok(ctx context.Context, o Outgoing, n notices) (jsontext.V
 		}
 
 		if rerr := c.src.Refused(ctx, tok, he.Response); rerr != nil {
-			return nil, "", "", rerr
+			return nil, "", config.Secret{}, rerr
 		}
 
 		if try > 0 {

@@ -152,7 +152,7 @@ func (s *suite) migrated(t testing.TB) *db.DB {
 func (s *suite) openDB(t testing.TB, url string) *db.DB {
 	t.Helper()
 	dbs := db.DefaultConfig()
-	dbs.URL = config.Secret(url)
+	dbs.URL = config.NewSecret(url)
 	d, err := dbhook.Open.(func(context.Context, db.Config) (*db.DB, error))(t.Context(), dbs)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +179,7 @@ func (s *suite) setup(t testing.TB, fields map[string]any) *env {
 // restart and quick.
 func (e *env) open(t testing.TB, fields map[string]any, tools bool) *mcp.Server {
 	t.Helper()
-	all := map[string]any{"Name": "shop", "MCPRate": 0, "AppKey": config.Secret(crypt.NewKey()), "MCPApproveURL": approveURL, "MCPMaxWaiting": 3, "MCPMaxResult": 400}
+	all := map[string]any{"Name": "shop", "MCPRate": 0, "AppKey": config.NewSecret(crypt.NewKey()), "MCPApproveURL": approveURL, "MCPMaxWaiting": 3, "MCPMaxResult": 400}
 	maps.Copy(all, fields)
 
 	// A fixed, valid config cannot fail here.

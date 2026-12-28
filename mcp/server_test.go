@@ -34,7 +34,7 @@ func newServer(t *testing.T, fields map[string]any, opts ...Option) (*Server, *l
 		t.Fatal(err)
 	}
 
-	all := map[string]any{"MCPRate": 0, "AppKey": config.Secret(crypt.NewKey())}
+	all := map[string]any{"MCPRate": 0, "AppKey": config.NewSecret(crypt.NewKey())}
 	maps.Copy(all, fields)
 
 	s, err := Open(t.Context(), apptest.New(t, lg, all), opts...)

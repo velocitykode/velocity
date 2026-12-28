@@ -72,7 +72,7 @@ func WantProblem(t testing.TB, w *httptest.ResponseRecorder, status int, class s
 // Keyring returns a keyring on a fresh key.
 func Keyring(t testing.TB) *crypt.Keyring {
 	t.Helper()
-	k, err := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	k, err := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	check(t, err)
 
 	return k

@@ -44,12 +44,12 @@ func newRig(t T, url string, fields map[string]any, as ...Answer) *rig {
 	t.Helper()
 
 	// Build the app on the database.
-	all := map[string]any{"DBURL": config.Secret(url)}
+	all := map[string]any{"DBURL": config.NewSecret(url)}
 	maps.Copy(all, fields)
 
 	// ai table writes the files from an app of its own, as Run closes it.
 	dir := t.TempDir()
-	cmd := apptest.New(t, nil, map[string]any{"DBURL": config.Secret(url)})
+	cmd := apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret(url)})
 	cmd.Commands(ai.Commands()...)
 	old := os.Args
 	os.Args = []string{"app", "ai", "table", "--dir", dir}
@@ -569,20 +569,20 @@ func testTable(t T, url func(T) string) {
 	}
 
 	// A second run finds the table ai made, and writes into a new folder.
-	again := apptest.New(t, nil, map[string]any{"DBURL": config.Secret(u)})
+	again := apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret(u)})
 	again.Commands(ai.Commands()...)
 	dir := t.TempDir()
 	if err := run(again, dir); err != nil {
 		t.Fatal(err)
 	}
 
-	again = apptest.New(t, nil, map[string]any{"DBURL": config.Secret(u)})
+	again = apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret(u)})
 	again.Commands(ai.Commands()...)
 	if err := run(again, dir); err != nil {
 		t.Fatal(err)
 	}
 
-	other := apptest.New(t, nil, map[string]any{"DBURL": config.Secret(url(t))})
+	other := apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret(url(t))})
 	other.Commands(ai.Commands()...)
 	if _, err := db.Exec(t.Context(), other.DB, `CREATE TABLE ai_pauses (x integer)`); err != nil {
 		t.Fatal(err)

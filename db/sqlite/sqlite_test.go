@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/db"
 	_ "go.vel.build/velocity/db/sqlite"
 	"go.vel.build/velocity/problem"
@@ -240,7 +241,7 @@ func TestPoolBound(t *testing.T) {
 	}
 
 	// The memory database's held connection does not count.
-	cfg.URL = "sqlite://:memory:"
+	cfg.URL = config.NewSecret("sqlite://:memory:")
 	m, err := openCfg(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -44,7 +44,7 @@ const testKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 // newKeys returns a keyring from key.
 func newKeys(t testing.TB, key string) *crypt.Keyring {
 	t.Helper()
-	k, err := crypt.New(crypt.Config{Key: config.Secret(key)})
+	k, err := crypt.New(crypt.Config{Key: config.NewSecret(key)})
 	if err != nil {
 		t.Fatal(err)
 	}

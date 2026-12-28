@@ -13,7 +13,7 @@ import (
 // TestAuthenticate checks the headers the driver lets in and refuses, each
 // refusal wrapping auth.ErrNoUser.
 func TestAuthenticate(t *testing.T) {
-	d := New("s3cret-0123456789abcdef0123456789abcdef", "api")
+	d := New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "api")
 	for _, c := range []struct {
 		header string
 		user   string
@@ -49,7 +49,7 @@ func TestTwoHeaders(t *testing.T) {
 	r := httptest.NewRequest("GET", "/api", nil)
 	r.Header.Add("Authorization", "Bearer s3cret-0123456789abcdef0123456789abcdef")
 	r.Header.Add("Authorization", "Bearer s3cret-0123456789abcdef0123456789abcdef")
-	if user, err := New("s3cret-0123456789abcdef0123456789abcdef", "api").Authenticate(r); user != "" || !errors.Is(err, auth.ErrNoUser) {
+	if user, err := New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "api").Authenticate(r); user != "" || !errors.Is(err, auth.ErrNoUser) {
 		t.Errorf("two headers = %q, %v; want no user", user, err)
 	}
 }
@@ -57,7 +57,7 @@ func TestTwoHeaders(t *testing.T) {
 // TestEmptySecret checks that a driver without a secret lets no request in,
 // not even one that sends an empty token.
 func TestEmptySecret(t *testing.T) {
-	d := New("", "api")
+	d := New(config.Secret{}, "api")
 	for _, header := range []string{"Bearer ", "Bearer x"} {
 		r := httptest.NewRequest("GET", "/api", nil)
 		r.Header.Set("Authorization", header)
@@ -69,7 +69,7 @@ func TestEmptySecret(t *testing.T) {
 
 // TestChallenge checks the scheme Required names.
 func TestChallenge(t *testing.T) {
-	if got := New("s3cret-0123456789abcdef0123456789abcdef", "api").Challenge(); got != "Bearer" {
+	if got := New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "api").Challenge(); got != "Bearer" {
 		t.Errorf("Challenge = %q, want Bearer", got)
 	}
 }
@@ -82,7 +82,7 @@ func TestNewEmptyUser(t *testing.T) {
 		}
 	}()
 
-	New("s3cret-0123456789abcdef0123456789abcdef", "")
+	New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "")
 }
 
 // TestNewShortSecret checks that New panics on a secret under 32 bytes, and
@@ -95,9 +95,9 @@ func TestNewShortSecret(t *testing.T) {
 			}
 		}()
 
-		New(config.Secret(strings.Repeat("s", 31)), "api")
+		New(config.NewSecret(strings.Repeat("s", 31)), "api")
 	}()
 
-	New(config.Secret(strings.Repeat("s", 32)), "api")
-	New("", "api")
+	New(config.NewSecret(strings.Repeat("s", 32)), "api")
+	New(config.Secret{}, "api")
 }

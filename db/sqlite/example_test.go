@@ -33,7 +33,7 @@ type Config struct {
 // so they may come in any order and leave fields out.
 func Example() {
 	ctx := context.Background()
-	app, err := velocity.New(ctx, Config{CacheDriver: "memory", StorageDriver: "local", DBURL: "sqlite://:memory:"})
+	app, err := velocity.New(ctx, Config{CacheDriver: "memory", StorageDriver: "local", DBURL: config.NewSecret("sqlite://:memory:")})
 	if err != nil {
 		fmt.Println(err)
 		return

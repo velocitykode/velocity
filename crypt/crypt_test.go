@@ -25,7 +25,7 @@ const maxPlain = crypt.MaxText/4*3 - (1 + 4 + 12 + 16)
 func raw(n byte) []byte { return bytes.Repeat([]byte{n}, 32) }
 
 // key returns the APP_KEY form of 32 bytes, each set to n.
-func key(n byte) config.Secret { return config.Secret(base64.StdEncoding.EncodeToString(raw(n))) }
+func key(n byte) config.Secret { return config.NewSecret(base64.StdEncoding.EncodeToString(raw(n))) }
 
 // keyring returns a Keyring for cfg and fails the test if New refuses it.
 func keyring(t testing.TB, cfg crypt.Config) *crypt.Keyring {
@@ -69,7 +69,7 @@ func isErrDecrypt(err error) bool {
 // with the standard library alone: HKDF-SHA256 of the key bytes, AES-256-GCM,
 // nonce a0..ab, the head as additional data.
 func TestKnownAnswer(t *testing.T) {
-	k := keyring(t, crypt.Config{Key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="})
+	k := keyring(t, crypt.Config{Key: config.NewSecret("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")})
 	got, err := k.Decrypt("cookie:session", "AWMNzSmgoaKjpKWmp6ipqquX9OqTnVmx39KbVXoX2Uim2g_cOWS2")
 	if err != nil || string(got) != "user=7" {
 		t.Errorf("Decrypt = %q, %v, want user=7", got, err)
@@ -284,16 +284,16 @@ func TestNewErrors(t *testing.T) {
 		want string
 	}{
 		{"missing", crypt.DefaultConfig(), `crypt: Key="" must be set`},
-		{"bad base64", crypt.Config{Key: "not-base64!"}, "crypt: Key=[secret] is not base64"},
-		{"url alphabet", crypt.Config{Key: config.Secret(url)}, "crypt: Key=[secret] is not base64"},
-		{"no padding", crypt.Config{Key: config.Secret(strings.TrimRight(string(key(1)), "="))}, "crypt: Key=[secret] is not base64"},
-		{"short", crypt.Config{Key: config.Secret(short)}, "crypt: Key=[secret] is 31 bytes, not 32"},
-		{"long", crypt.Config{Key: config.Secret(long)}, "crypt: Key=[secret] is 33 bytes, not 32"},
+		{"bad base64", crypt.Config{Key: config.NewSecret("not-base64!")}, "crypt: Key=[secret] is not base64"},
+		{"url alphabet", crypt.Config{Key: config.NewSecret(url)}, "crypt: Key=[secret] is not base64"},
+		{"no padding", crypt.Config{Key: config.NewSecret(strings.TrimRight(key(1).Reveal(), "="))}, "crypt: Key=[secret] is not base64"},
+		{"short", crypt.Config{Key: config.NewSecret(short)}, "crypt: Key=[secret] is 31 bytes, not 32"},
+		{"long", crypt.Config{Key: config.NewSecret(long)}, "crypt: Key=[secret] is 33 bytes, not 32"},
 		{"all zeros", crypt.Config{Key: key(0)}, "crypt: Key=[secret] is all zeros"},
-		{"zeros, loose trailing bits", crypt.Config{Key: config.Secret(strings.Repeat("A", 42) + "B=")}, "crypt: Key=[secret] is not base64"},
-		{"zeros, no padding", crypt.Config{Key: config.Secret(strings.Repeat("A", 43))}, "crypt: Key=[secret] is not base64"},
-		{"zeros, line break", crypt.Config{Key: key(0)[:20] + "\r\n" + key(0)[20:]}, "crypt: Key=[secret] contains whitespace"},
-		{"33 zero bytes", crypt.Config{Key: config.Secret(strings.Repeat("A", 44))}, "crypt: Key=[secret] is 33 bytes, not 32"},
+		{"zeros, loose trailing bits", crypt.Config{Key: config.NewSecret(strings.Repeat("A", 42) + "B=")}, "crypt: Key=[secret] is not base64"},
+		{"zeros, no padding", crypt.Config{Key: config.NewSecret(strings.Repeat("A", 43))}, "crypt: Key=[secret] is not base64"},
+		{"zeros, line break", crypt.Config{Key: config.NewSecret(key(0).Reveal()[:20] + "\r\n" + key(0).Reveal()[20:])}, "crypt: Key=[secret] contains whitespace"},
+		{"33 zero bytes", crypt.Config{Key: config.NewSecret(strings.Repeat("A", 44))}, "crypt: Key=[secret] is 33 bytes, not 32"},
 	}
 
 	for _, tt := range tests {
@@ -322,9 +322,9 @@ func TestNewWhitespace(t *testing.T) {
 			continue
 		}
 
-		sp := config.Secret(string(r))
-		for _, bad := range []config.Secret{sp + key(1), key(1)[:20] + sp + key(1)[20:], key(1) + sp} {
-			if _, err := crypt.New(crypt.Config{Key: bad}); err == nil || err.Error() != "crypt: Key=[secret] contains whitespace" {
+		sp, k := string(r), key(1).Reveal()
+		for _, bad := range []string{sp + k, k[:20] + sp + k[20:], k + sp} {
+			if _, err := crypt.New(crypt.Config{Key: config.NewSecret(bad)}); err == nil || err.Error() != "crypt: Key=[secret] contains whitespace" {
 				t.Errorf("Key with %U: New = %v, want whitespace", r, err)
 			}
 		}
@@ -343,7 +343,7 @@ func TestNewKey(t *testing.T) {
 			t.Errorf("NewKey = %q: %d bytes, %v", s, len(n), err)
 		}
 
-		k := keyring(t, crypt.Config{Key: config.Secret(s)})
+		k := keyring(t, crypt.Config{Key: config.NewSecret(s)})
 		if got, err := k.Decrypt("p", encrypt(t, k, "p", []byte("x"))); err != nil || string(got) != "x" {
 			t.Errorf("round trip with NewKey = %q, %v", got, err)
 		}
@@ -422,7 +422,7 @@ func TestZeroKeyring(t *testing.T) {
 // alone, by pointer or inside an app config, never shows a key.
 func TestConfigNotPrinted(t *testing.T) {
 	cfg := crypt.Config{Key: key(0xab)}
-	keys := []string{string(cfg.Key)}
+	keys := []string{cfg.Key.Reveal()}
 
 	// app is an app config that holds a Config.
 	type app struct {
@@ -534,7 +534,7 @@ type appKeys struct {
 // makes a keyring that decrypts what the same key encrypted.
 func TestConfigParse(t *testing.T) {
 	// Load APP_KEY.
-	app, err := config.Parse[appKeys]([]string{"APP_KEY=" + string(key(1))})
+	app, err := config.Parse[appKeys]([]string{"APP_KEY=" + key(1).Reveal()})
 	if err != nil || app.AppKey != key(1) {
 		t.Fatalf("Parse = %v", err)
 	}

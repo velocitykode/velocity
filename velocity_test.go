@@ -76,7 +76,7 @@ func TestNewNotStruct(t *testing.T) {
 func newApp(cfg any) (*App, error) { return New(context.Background(), withDrivers(cfg)) }
 
 // testKey is the AppKey withDrivers adds.
-var testKey = config.Secret(crypt.NewKey())
+var testKey = config.NewSecret(crypt.NewKey())
 
 // withDrivers returns cfg as a struct with a CacheDriver, StorageDriver and
 // SessionDriver field, adding each it lacks set to memory, local or cookie,
@@ -173,7 +173,7 @@ func TestNewNamesKey(t *testing.T) {
 		StorageDir    string        `env:"FILES_DIR"`
 		AppKey        config.Secret `env:"SHOP_KEY"`
 		WebAddr       string
-	}{"nope", "local", "", "short", ""})
+	}{"nope", "local", "", config.NewSecret("short"), ""})
 	want := strings.Join([]string{
 		`config: APP_CACHE="nope": invalid value: cache: no driver nope: ` + testkit.NoDriver("cache"),
 		`config: field WebAddr: invalid value: web: Addr="" must be set`,
@@ -1360,7 +1360,7 @@ type appMeta struct{ Name string }
 // cache.
 func TestNewCache(t *testing.T) {
 	s := startKeyServer(t)
-	url := config.Secret("redis://" + s.addr)
+	url := config.NewSecret("redis://" + s.addr)
 	for _, tt := range []struct {
 		name string
 		cfg  any
@@ -1421,7 +1421,7 @@ func TestNewCache(t *testing.T) {
 			Name        config.Secret
 			CacheDriver string
 			CacheURL    config.Secret
-		}{"shop", "redis", url}, "cache:s:k"},
+		}{config.NewSecret("shop"), "redis", url}, "cache:s:k"},
 		{"nil embedded Name", struct {
 			*appMeta
 			CacheDriver   string
@@ -1484,7 +1484,7 @@ func TestNewCacheRefused(t *testing.T) {
 		cfg  any
 		want string
 	}{
-		{"Secret LogLevel", struct{ LogLevel config.Secret }{"info"}, "config: field LogLevel: bad declaration: type config.Secret, want string"},
+		{"Secret LogLevel", struct{ LogLevel config.Secret }{config.NewSecret("info")}, "config: field LogLevel: bad declaration: type config.Secret, want string"},
 		{"prefix with a colon", struct {
 			Name        string
 			CachePrefix string
@@ -1497,12 +1497,12 @@ func TestNewCacheRefused(t *testing.T) {
 		{"bad URL", struct {
 			CacheDriver string
 			CacheURL    config.Secret
-		}{"redis", "http://u:hunter2@host"}, "config: field CacheURL: invalid value: cache: URL=[secret] is not redis:// or rediss://, [user:password@]host[:port][/db], nothing more"},
+		}{"redis", config.NewSecret("http://u:hunter2@host")}, "config: field CacheURL: invalid value: cache: URL=[secret] is not redis:// or rediss://, [user:password@]host[:port][/db], nothing more"},
 		{"bad Name and bad URL", struct {
 			Name        string
 			CacheDriver string
 			CacheURL    config.Secret
-		}{"shop:eu", "redis", "http://u:hunter2@host"}, "config: field CacheURL: invalid value: cache: URL=[secret] is not redis:// or rediss://, [user:password@]host[:port][/db], nothing more"},
+		}{"shop:eu", "redis", config.NewSecret("http://u:hunter2@host")}, "config: field CacheURL: invalid value: cache: URL=[secret] is not redis:// or rediss://, [user:password@]host[:port][/db], nothing more"},
 		{"URL type", struct{ CacheURL int }{}, "config: field CacheURL: bad declaration: type int, want config.Secret"},
 		{"URL as string", struct{ CacheURL string }{}, "config: field CacheURL: bad declaration: type string, want config.Secret"},
 	} {
@@ -1846,7 +1846,7 @@ func TestNewKeys(t *testing.T) {
 	key := crypt.NewKey()
 	sealed := map[string]string{}
 	for name, k := range map[string]string{"current": key, "replaced": crypt.NewKey()} {
-		keys, err := crypt.New(crypt.Config{Key: config.Secret(k)})
+		keys, err := crypt.New(crypt.Config{Key: config.NewSecret(k)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1861,7 +1861,7 @@ func TestNewKeys(t *testing.T) {
 	app, err := newApp(struct {
 		AppKey     config.Secret
 		AppOldKeys []config.Secret
-	}{config.Secret(key), []config.Secret{"short"}})
+	}{config.NewSecret(key), []config.Secret{config.NewSecret("short")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1884,7 +1884,7 @@ func TestNewKeys(t *testing.T) {
 		{struct {
 			CacheDriver, StorageDriver, SessionDriver string
 			AppKey                                    config.Secret `env:"SECRET"`
-		}{"memory", "memory", "cookie", ""}, "config: field AppKey: required key not set: set SECRET; sessions are sealed with it"},
+		}{"memory", "memory", "cookie", config.Secret{}}, "config: field AppKey: required key not set: set SECRET; sessions are sealed with it"},
 	} {
 		_, err := New(t.Context(), tt.cfg)
 		if !errors.Is(err, config.ErrRequired) || err.Error() != tt.want {
@@ -1939,7 +1939,7 @@ func TestNewFiles(t *testing.T) {
 	key := crypt.NewKey()
 
 	// A memory store with a key makes links.
-	app, err := newApp(storageConfig{AppKey: config.Secret(key), StorageDriver: "memory", StorageDir: "x", StorageMaxSize: 1})
+	app, err := newApp(storageConfig{AppKey: config.NewSecret(key), StorageDriver: "memory", StorageDir: "x", StorageMaxSize: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1974,7 +1974,7 @@ func TestNewFiles(t *testing.T) {
 		cfg  any
 		want string
 	}{
-		{storageConfig{AppKey: "short", StorageDriver: "memory", StorageMaxSize: 1}, "config: field AppKey: invalid value: crypt: Key=[secret] is not base64"},
+		{storageConfig{AppKey: config.NewSecret("short"), StorageDriver: "memory", StorageMaxSize: 1}, "config: field AppKey: invalid value: crypt: Key=[secret] is not base64"},
 		{storageConfig{StorageDriver: "ftp", StorageMaxSize: 1}, "config: field StorageDriver: invalid value: storage: no driver ftp: " + testkit.NoDriver("storage") + "\n" + noKey},
 		{storageConfig{StorageDriver: "memory"}, "config: field StorageMaxSize: invalid value: storage: MaxSize=0 must be above zero\n" + noKey},
 		{struct{ StorageLinkPath string }{"files"}, `config: field StorageLinkPath: invalid value: storage: LinkPath="files" is not a path such as /files`},

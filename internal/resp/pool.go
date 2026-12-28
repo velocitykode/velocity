@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"go.vel.build/velocity/config"
 )
 
 // ErrClosed is the error for a call on a closed Pool.
@@ -21,7 +23,8 @@ type Options struct {
 	// TLS, when set, wraps each connection in TLS.
 	TLS *tls.Config
 	// User and Password, when Password is set, are sent with AUTH.
-	User, Password string
+	User     string
+	Password config.Secret
 	// DB, when not 0, is chosen with SELECT.
 	DB int
 	// MaxConns bounds the open connections.
@@ -233,10 +236,10 @@ func (p *Pool) dial(ctx context.Context) (_ *conn, err error) {
 	// Log in and pick the database.
 	var cmds []byte
 	n := 0
-	if p.opts.Password != "" {
-		args := []string{"AUTH", p.opts.Password}
+	if p.opts.Password != (config.Secret{}) {
+		args := []string{"AUTH", p.opts.Password.Reveal()}
 		if p.opts.User != "" {
-			args = []string{"AUTH", p.opts.User, p.opts.Password}
+			args = []string{"AUTH", p.opts.User, p.opts.Password.Reveal()}
 		}
 
 		cmds = AppendCommand(cmds, args...)

@@ -8,6 +8,7 @@ import (
 
 	"go.vel.build/velocity/auth"
 	"go.vel.build/velocity/auth/token"
+	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/log"
 	"go.vel.build/velocity/web"
 )
@@ -23,7 +24,7 @@ func ExampleNew() {
 	}
 
 	// Every /api route needs the token; its caller is the user "api".
-	api := r.Group("/api", auth.Middleware(token.New("s3cret-0123456789abcdef0123456789abcdef", "api")), auth.Required)
+	api := r.Group("/api", auth.Middleware(token.New(config.NewSecret("s3cret-0123456789abcdef0123456789abcdef"), "api")), auth.Required)
 	api.Handle("GET /me", func(w http.ResponseWriter, req *http.Request) error {
 		id, _ := auth.User(req)
 

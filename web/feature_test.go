@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"go.vel.build/velocity/internal/secrettest"
 	"go.vel.build/velocity/internal/testkit"
 	"go.vel.build/velocity/log"
 	"go.vel.build/velocity/problem"
@@ -388,6 +389,25 @@ func TestPanic(t *testing.T) {
 
 	if s, _ := line["error"].(string); !strings.Contains(s, "kaboom") {
 		t.Errorf("error = %q, want the panic value", s)
+	}
+}
+
+// TestSecretInFailure checks that a request that fails with a config.Secret,
+// by a panic or an error, shows its text neither in the log nor in the answer.
+func TestSecretInFailure(t *testing.T) {
+	for name, v := range secrettest.Values() {
+		for how, h := range map[string]web.Handler{
+			"panic":       func(http.ResponseWriter, *http.Request) error { panic(v) },
+			"error panic": func(http.ResponseWriter, *http.Request) error { panic(fmt.Errorf("start: %+v", v)) },
+			"error":       func(http.ResponseWriter, *http.Request) error { return fmt.Errorf("start: %+v", v) },
+		} {
+			r, _, out := newRouter(t)
+			r.Handle("GET /x", h)
+			rec := do(r, "GET", "/x", nil)
+			if got := out.String() + rec.Body.String(); rec.Code != 500 || secrettest.Shows(got) {
+				t.Errorf("%s, %s: status %d, %s", how, name, rec.Code, got)
+			}
+		}
 	}
 }
 

@@ -84,9 +84,9 @@ func packages() []pkg {
 		{path: "mcp", fields: map[string]any{"RateLimitDriver": "memory", "LogStack": []string{"stderr"}}, open: openMCP,
 			tables: [][]string{{"mcp", "table"}}, hints: []string{"mcp: table mcp_approvals is missing or lacks a column; run ./app mcp table, then ./app db migrate"}},
 		{path: "oauth", fields: map[string]any{
-			"Name": "Shop", "AppKey": config.Secret("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="), "RateLimitDriver": "memory",
+			"Name": "Shop", "AppKey": config.NewSecret("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="), "RateLimitDriver": "memory",
 			"OAuthIssuerURL": "https://shop.test", "OAuthIssuerResources": []string{"https://shop.test/mcp"}, "OAuthIssuerScopes": []string{"orders:read"},
-			"OAuthIssuerKeys":           []config.Secret{"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
+			"OAuthIssuerKeys":           []config.Secret{config.NewSecret("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")},
 			"OAuthConnectorRedirectURL": "https://shop.test/connect",
 		}, open: openOAuth,
 			tables: [][]string{{"oauth", "issuer-table"}, {"oauth", "connector-table"}},
@@ -284,7 +284,7 @@ func (e env) run(t *testing.T, w when, ps []pkg, args ...string) result {
 	os.Args = append([]string{"app"}, args...)
 	defer func() { os.Args = old }()
 
-	fields := []map[string]any{{"DBURL": config.Secret(e.url), "DBMigrations": e.dir, "WebAddr": "127.0.0.1:0"}}
+	fields := []map[string]any{{"DBURL": config.NewSecret(e.url), "DBMigrations": e.dir, "WebAddr": "127.0.0.1:0"}}
 	fields = append(fields, fieldsOf(ps)...)
 
 	logs := &buffer{}
@@ -415,7 +415,7 @@ func testCommands(t *testing.T, open Open, ps []pkg) {
 	ps = together(ps)
 	e := env{url: open(t), dir: t.TempDir()}
 	var start, found []string
-	app := apptest.New(t, nil, append([]map[string]any{{"DBURL": config.Secret(e.url)}}, fieldsOf(ps)...)...)
+	app := apptest.New(t, nil, append([]map[string]any{{"DBURL": config.NewSecret(e.url)}}, fieldsOf(ps)...)...)
 	for _, p := range ps {
 		o, err := p.open(t.Context(), app, false)
 		if err != nil {
@@ -607,7 +607,7 @@ func testOldTable(t *testing.T, open Open, ps []pkg) {
 		}
 	}
 
-	app := apptest.New(t, nil, map[string]any{"DBURL": config.Secret(e.url)})
+	app := apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret(e.url)})
 	if _, err := db.Exec(t.Context(), app.DB, `ALTER TABLE api_keys DROP COLUMN expires_at`); err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +620,7 @@ func testOldTable(t *testing.T, open Open, ps []pkg) {
 // without ai's table, as a turn does.
 func testPauses(t *testing.T, open Open) {
 	p := packages()[0]
-	app := apptest.New(t, nil, map[string]any{"DBURL": config.Secret(open(t))}, p.fields)
+	app := apptest.New(t, nil, map[string]any{"DBURL": config.NewSecret(open(t))}, p.fields)
 	c, err := ai.Open(t.Context(), app)
 	if err != nil {
 		t.Fatal(err)

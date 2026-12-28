@@ -248,8 +248,8 @@ func TestCookieOtherAppKeyRefused(t *testing.T) {
 }
 
 func TestNewKeyEndsSessions(t *testing.T) {
-	before, _ := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
-	after, _ := crypt.New(crypt.Config{Key: config.Secret(crypt.NewKey())})
+	before, _ := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
+	after, _ := crypt.New(crypt.Config{Key: config.NewSecret(crypt.NewKey())})
 	m1, _ := New(testCfg, before)
 	m2, _ := New(testCfg, after)
 
