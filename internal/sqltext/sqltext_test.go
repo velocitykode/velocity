@@ -86,6 +86,19 @@ func TestWrites(t *testing.T) {
 		"SELECT 1 /* /* */ ; DELETE FROM t; /* */": true,
 		"SELECT 1 /* a */ /* b */":                 false,
 		"":                                         true,
+		// A name in double quotes is no command, but nextval can be quoted.
+		`SELECT "refresh", t."lock" FROM t`: false,
+		`SELECT "a""copy" FROM t`:           true,
+		// SQLite reads [a"] as a name, and Postgres $é$ as a quote, so what
+		// looks quoted here is a command there.
+		`SELECT [a"] FROM t; DELETE FROM t; SELECT [b"] FROM t`: true,
+		`SELECT $é$ " $é$; DELETE FROM t; SELECT $é$ " $é$`:     true,
+		`SELECT 1 INTO"t"FROM x`:                                true,
+		`SELECT refresh FROM t`:                                 true,
+		`SELECT "nextval"('orders_id_seq')`:                     true,
+		`SELECT "a" FROM t; DELETE FROM t WHERE "a" = 1`:        true,
+		"SELECT `a\"` FROM t; DELETE FROM t WHERE \"a\" = 1":    true,
+		`SELECT "a FROM t; DELETE FROM t`:                       true,
 	} {
 		if got := Clean(q).Writes; got != want {
 			t.Errorf("Writes(%q) = %v, want %v", q, got, want)

@@ -461,7 +461,7 @@ func init() {
 
 	on(`SELECT id, name, uri, logo, redirect_uris, secret_hash, origin, created_at FROM oauth_clients WHERE 1 = 0`, clients, none)
 	on(`SELECT id, user_id, client_id, client_name, resource, scopes, code_hash, code_expires_at, code_challenge, redirect_uri, refresh_hash, refresh_prev_hash, refresh_replaced_at, refresh_expires_at, created_at, used_at FROM oauth_grants WHERE 1 = 0`, grants, none)
-	on(`SELECT owner, resource, issuer, client_id, scopes, access, refresh, expires_at, lease_until, created_at, updated_at FROM oauth_tokens WHERE 1 = 0`, tokens, none)
+	on(`SELECT owner, resource, issuer, client_id, scopes, access, "refresh", expires_at, lease_until, created_at, updated_at FROM oauth_tokens WHERE 1 = 0`, tokens, none)
 	on(`SELECT issuer, client_id, secret, created_at FROM oauth_registrations WHERE 1 = 0`, regs, none)
 
 	issuerStatements(clients, grants, both)
@@ -625,10 +625,10 @@ ON CONFLICT (owner, resource) DO UPDATE SET issuer = excluded.issuer, client_id 
 
 		return result{n: 1}, insert(t, []string{"owner", "resource"}, row{}, row{"owner": a[0], "resource": a[1], "issuer": a[2], "client_id": a[3], "scopes": a[4], "access": a[5], "refresh": a[6], "expires_at": a[7], "lease_until": nil, "created_at": a[8], "updated_at": a[8]})
 	})
-	on(`SELECT owner, resource, issuer, client_id, scopes, access, refresh, expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 AND resource = $2`, tokens, func(s *store, a []driver.Value) (result, error) {
+	on(`SELECT owner, resource, issuer, client_id, scopes, access, "refresh", expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 AND resource = $2`, tokens, func(s *store, a []driver.Value) (result, error) {
 		return pick(s.tables["oauth_tokens"], tokenRead, func(r row) bool { return same(r["owner"], a[0]) && same(r["resource"], a[1]) }), nil
 	})
-	on(`SELECT owner, resource, issuer, client_id, scopes, access, refresh, expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 ORDER BY resource`, tokens, func(s *store, a []driver.Value) (result, error) {
+	on(`SELECT owner, resource, issuer, client_id, scopes, access, "refresh", expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 ORDER BY resource`, tokens, func(s *store, a []driver.Value) (result, error) {
 		res := pick(s.tables["oauth_tokens"], tokenRead, func(r row) bool { return same(r["owner"], a[0]) })
 		slices.SortFunc(res.rows, func(x, y []driver.Value) int { return strings.Compare(x[1].(string), y[1].(string)) })
 

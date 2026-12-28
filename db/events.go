@@ -16,7 +16,8 @@ type Statement struct {
 	SQL string
 	// Writes is false only for a statement that reads: it starts with
 	// SELECT, WITH, VALUES, TABLE, SHOW or EXPLAIN and holds no word that
-	// changes data or schema, SELECT ... FOR UPDATE and nextval included.
+	// changes data or schema, SELECT ... FOR UPDATE and nextval included. So
+	// put a column named like one, such as "copy", in double quotes.
 	// It reads the words, not what a function does: SELECT of a function
 	// that writes counts as a read. For a guarantee, make the database
 	// itself read-only, such as with a Postgres role that cannot write.

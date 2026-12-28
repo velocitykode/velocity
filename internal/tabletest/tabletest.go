@@ -24,6 +24,7 @@ import (
 	"go.vel.build/velocity/auth/apikey"
 	"go.vel.build/velocity/config"
 	"go.vel.build/velocity/db"
+	"go.vel.build/velocity/event"
 	"go.vel.build/velocity/internal/apptest"
 	"go.vel.build/velocity/log"
 	"go.vel.build/velocity/mail"
@@ -246,6 +247,8 @@ type env struct {
 	url, dir string
 	// down closes the database before the app runs.
 	down bool
+	// readOnly adds a listener that refuses every SQL write.
+	readOnly bool
 }
 
 // when is where the app opens the package.
@@ -291,6 +294,16 @@ func (e env) run(t *testing.T, w when, ps []pkg, args ...string) result {
 	}
 
 	app := apptest.New(t, logger, fields...)
+	if e.readOnly {
+		app.Events(event.Before(func(_ context.Context, s db.Statement) error {
+			if s.Writes {
+				return errors.New("read-only: " + s.SQL)
+			}
+
+			return nil
+		}))
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -557,6 +570,12 @@ func testPackage(t *testing.T, open Open, ps []pkg) {
 		if r.use != nil && strings.Contains(r.use.Error(), "db migrate") {
 			t.Errorf("after db migrate, use = %v", r.use)
 		}
+	}
+
+	// An app that refuses writes for a while still starts.
+	e.readOnly = true
+	if r := e.run(t, before, ps); r.err != nil || !r.served {
+		t.Errorf("read-only, serve = %v, served %v", r.err, r.served)
 	}
 }
 

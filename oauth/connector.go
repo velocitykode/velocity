@@ -126,7 +126,7 @@ type Connector struct {
 // The columns of each Connector table; the Connector reads them to check
 // its tables, and connector-table to find tables the Connector did not make.
 const (
-	tokenColumns        = `SELECT owner, resource, issuer, client_id, scopes, access, refresh, expires_at, lease_until, created_at, updated_at FROM oauth_tokens WHERE 1 = 0`
+	tokenColumns        = `SELECT owner, resource, issuer, client_id, scopes, access, "refresh", expires_at, lease_until, created_at, updated_at FROM oauth_tokens WHERE 1 = 0`
 	registrationColumns = `SELECT issuer, client_id, secret, created_at FROM oauth_registrations WHERE 1 = 0`
 )
 
@@ -1010,7 +1010,7 @@ ON CONFLICT (owner, resource) DO UPDATE SET issuer = excluded.issuer, client_id 
 
 // row returns owner's tokens for resource, and whether there are any.
 func (c *Connector) row(ctx context.Context, owner, resource string) (tokenRow, bool, error) {
-	rows, err := db.Query[tokenRow](ctx, c.d, `SELECT owner, resource, issuer, client_id, scopes, access, refresh, expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 AND resource = $2`, owner, resource)
+	rows, err := db.Query[tokenRow](ctx, c.d, `SELECT owner, resource, issuer, client_id, scopes, access, "refresh", expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 AND resource = $2`, owner, resource)
 	if err != nil {
 		return tokenRow{}, false, fmt.Errorf("oauth: find tokens: %w", err)
 	}
@@ -1025,7 +1025,7 @@ func (c *Connector) row(ctx context.Context, owner, resource string) (tokenRow, 
 // Connections returns owner's connections.
 func (c *Connector) Connections(ctx context.Context, owner string) ([]Connection, error) {
 	// Read the owner's rows.
-	rows, err := db.Query[tokenRow](ctx, c.d, `SELECT owner, resource, issuer, client_id, scopes, access, refresh, expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 ORDER BY resource`, owner)
+	rows, err := db.Query[tokenRow](ctx, c.d, `SELECT owner, resource, issuer, client_id, scopes, access, "refresh", expires_at, lease_until, updated_at FROM oauth_tokens WHERE owner = $1 ORDER BY resource`, owner)
 	if err != nil {
 		return nil, fmt.Errorf("oauth: connections: %w", err)
 	}

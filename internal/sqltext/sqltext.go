@@ -24,7 +24,8 @@ type Text struct {
 	// Writes is true unless the statement only reads: it starts with
 	// SELECT, WITH, VALUES, TABLE, SHOW or EXPLAIN and holds none of the
 	// words that change data or schema, such as INSERT, UPDATE or DROP,
-	// SELECT ... FOR UPDATE and nextval included. It reads words, not what
+	// SELECT ... FOR UPDATE and nextval included. A name in double quotes,
+	// such as a column "copy", is no such word. It reads words, not what
 	// a function does: a SELECT of a function that writes reads as false.
 	// A comment inside a comment makes it true, as SQLite reads the text
 	// after the inner */.
@@ -43,7 +44,8 @@ var changes = map[string]bool{
 	"NEXTVAL": true, "SETVAL": true,
 }
 
-// writes reports whether the cleaned text t may write, by its words.
+// writes reports whether t, cleaned text with its quoted names emptied, may
+// write, by its words.
 func writes(op, t string) bool {
 	if !reads[op] {
 		return true
@@ -86,15 +88,21 @@ func (c *Cache) Clean(q string) Text {
 // Clean returns q with each string, dollar-quoted body and number
 // replaced by ?, comments dropped and each run of space made one.
 func Clean(q string) Text {
-	var out strings.Builder
+	// words is out with each name in double quotes emptied: it is no command.
+	var out, words strings.Builder
 	space, nested := false, false
 	put := func(s string) {
 		if space && out.Len() > 0 {
 			out.WriteByte(' ')
+			words.WriteByte(' ')
 		}
 
 		space = false
 		out.WriteString(s)
+		if quotedName(s) {
+			s = `""`
+		}
+		words.WriteString(s)
 	}
 
 	for i := 0; i < len(q); {
@@ -153,12 +161,30 @@ func Clean(q string) Text {
 	text := out.String()
 	op, _, _ := strings.Cut(text, " ")
 	op = strings.ToUpper(op)
-	w := writes(op, text) || nested
+	w := writes(op, words.String()) || nested
 	if len(text) > maxLen {
 		text = text[:maxLen] + "..."
 	}
 
 	return Text{Op: op, Text: text, Writes: w}
+}
+
+// quotedName reports whether s is a plain name in double quotes, other than
+// a function that writes. One with a space or a sign in it is not plain: an
+// engine may see its quotes elsewhere, such as SQLite in [a"].
+func quotedName(s string) bool {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return false
+	}
+
+	name := s[1 : len(s)-1]
+	for i := range len(name) {
+		if !isWord(name[i]) {
+			return false
+		}
+	}
+
+	return !strings.EqualFold(name, "nextval") && !strings.EqualFold(name, "setval")
 }
 
 // lineLen returns the length of s up to its first newline, or all of s.
