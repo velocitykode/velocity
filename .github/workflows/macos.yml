@@ -1,0 +1,39 @@
+# Apart from CI: GitHub sometimes has no Mac free and then cancels the job.
+name: macOS
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: test (macOS)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache-dependency-path: "**/go.sum"
+      - name: Start Redis
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install --quiet redis
+          mkdir "$RUNNER_TEMP/redis"
+          .github/redis.sh "$RUNNER_TEMP/redis" >> "$GITHUB_ENV"
+      - name: go test -race
+        run: python3 .github/test.py -race -count=1 ./...
