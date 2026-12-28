@@ -44,7 +44,8 @@ for line in go.stdout:
         failed = True
         print("".join(lines), end="")
     elif not test:
-        print("".join(lines[-1:]), end="", flush=True)
+        # go test writes the result line in pieces when it measures coverage.
+        print("".join("".join(lines).splitlines(keepends=True)[-1:]), end="", flush=True)
     elif action == "skip" and test not in EXPECTED:
         why = [text.strip() for text in lines if MESSAGE.match(text)]
         if why:
