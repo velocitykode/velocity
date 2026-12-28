@@ -16,6 +16,7 @@ package log
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	netmail "net/mail"
@@ -62,9 +63,21 @@ type store struct {
 	root *os.Root
 }
 
-// Send writes data to its file.
+// Send writes data to its file. The same message twice is one file, also
+// when both are sent at once.
 func (s *store) Send(_ context.Context, _ mail.Envelope, data []byte) error {
-	if err := s.root.WriteFile(name(data), data, 0o600); err != nil {
+	// Write it under a name of its own: on macOS two writes that make one
+	// file at once can fail.
+	tmp := "." + rand.Text() + ".tmp"
+	err := s.root.WriteFile(tmp, data, 0o600)
+
+	// Move it into place in one step, or remove it.
+	if err == nil {
+		err = s.root.Rename(tmp, name(data))
+	}
+
+	if err != nil {
+		s.root.Remove(tmp)
 		return fmt.Errorf("mail/log: %w", err)
 	}
 

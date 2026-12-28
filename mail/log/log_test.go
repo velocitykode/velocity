@@ -2,11 +2,13 @@ package log
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.vel.build/velocity/internal/apptest"
@@ -109,6 +111,34 @@ func TestFile(t *testing.T) {
 	line := out.String()
 	if !strings.Contains(line, `msg="mail sent"`) || !strings.Contains(line, "path="+filepath.Join(dir, name)) || strings.Contains(line, "ada@") {
 		t.Fatalf("log = %s", line)
+	}
+}
+
+// TestSendAtOnce sends one message from many goroutines, as two jobs for one
+// user can: each Send works, and one whole file is there and nothing else.
+func TestSendAtOnce(t *testing.T) {
+	s, dir := open(t)
+	defer s.Close()
+
+	data := []byte("Date: Sat, 26 Dec 2026 15:04:05 +0000\r\nMessage-ID: <welcome-3@shop.example>\r\n\r\n" + strings.Repeat("Hi.", 1000))
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			for range 100 {
+				errs[i] = errors.Join(errs[i], s.Send(t.Context(), mail.Envelope{}, data))
+			}
+		})
+	}
+
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Errorf("Send = %v", err)
+	}
+
+	got := files(t, dir)
+	if len(got) != 1 || !bytes.Equal(got[0].Data, data) {
+		t.Errorf("%d files, want one with the whole message", len(got))
 	}
 }
 
