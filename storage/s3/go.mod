@@ -7,7 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 	github.com/aws/smithy-go v1.32.0
-	go.vel.build/velocity v0.96.3-0.20261228162116-32080131737b
+	go.vel.build/velocity v0.96.3-0.20261228184542-36b8046423e6
 )
 
 require (

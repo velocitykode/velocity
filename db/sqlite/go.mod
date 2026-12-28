@@ -3,7 +3,7 @@ module go.vel.build/velocity/db/sqlite
 go 1.27
 
 require (
-	go.vel.build/velocity v0.96.3-0.20261228162116-32080131737b
+	go.vel.build/velocity v0.96.3-0.20261228184542-36b8046423e6
 	modernc.org/sqlite v1.64.0
 )
 
