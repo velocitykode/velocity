@@ -283,11 +283,13 @@ func TestNewNoDrivers(t *testing.T) {
 }
 
 // TestNewSettingWithoutDriver checks that New refuses a config that sets up
-// the cache or the files but names no driver, and says which field to add.
+// a service but names no driver for it, and says which field to add.
 func TestNewSettingWithoutDriver(t *testing.T) {
 	const (
 		cacheField   = "add CacheDriver string `env:\"CACHE_DRIVER\"`"
 		storageField = "add StorageDriver string `env:\"STORAGE_DRIVER\"`"
+		sessionField = "add SessionDriver string `env:\"SESSION_DRIVER\"`"
+		limitField   = "add RateLimitDriver string `env:\"RATELIMIT_DRIVER\"`"
 	)
 	for _, tt := range []struct {
 		name, want string
@@ -298,6 +300,10 @@ func TestNewSettingWithoutDriver(t *testing.T) {
 		{"cache ttl", "config: field CacheDriver: bad declaration: CacheTTL is set up but no driver is named: " + cacheField, struct{ CacheTTL time.Duration }{time.Hour}},
 		{"storage folder", "config: field StorageDriver: bad declaration: StorageDir is set up but no driver is named: " + storageField, struct{ StorageDir string }{"files"}},
 		{"storage bucket", "config: field StorageDriver: bad declaration: StorageBucket is set up but no driver is named: " + storageField, struct{ StorageBucket string }{"b"}},
+		{"session folder", "config: field SessionDriver: bad declaration: SessionDir is set up but no driver is named: " + sessionField, struct{ SessionDir string }{"sessions"}},
+		{"session idle", "config: field SessionDriver: bad declaration: SessionIdle is set up but no driver is named: " + sessionField, struct{ SessionIdle time.Duration }{time.Hour}},
+		{"session absolute", "config: field SessionDriver: bad declaration: SessionAbsolute is set up but no driver is named: " + sessionField, struct{ SessionAbsolute time.Duration }{time.Hour}},
+		{"rate limit size", "config: field RateLimitDriver: bad declaration: RateLimitSize is set up but no driver is named: " + limitField, struct{ RateLimitSize int }{10}},
 		{"both", "config: field CacheDriver: bad declaration: CachePrefix is set up but no driver is named: " + cacheField + "\nconfig: field StorageDriver: bad declaration: StorageDir is set up but no driver is named: " + storageField, struct{ CachePrefix, StorageDir string }{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -309,7 +315,7 @@ func TestNewSettingWithoutDriver(t *testing.T) {
 	}
 
 	// A field of the app's own that only starts like one is not a setting.
-	app, err := New(t.Context(), struct{ CacheSize, StorageRoom string }{})
+	app, err := New(t.Context(), struct{ CacheSize, StorageRoom, SessionNumber, RateLimitNote string }{})
 	if err != nil {
 		t.Fatal(err)
 	}

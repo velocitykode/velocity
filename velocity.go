@@ -38,8 +38,8 @@
 // The core links no driver. A driver registers when the app imports its
 // package, and CacheDriver, StorageDriver, SessionDriver and RateLimitDriver
 // pick one by name. New builds Cache, Files, Sessions and RateLimits only
-// when the app declares the field, and then it must be set. A setting of the
-// cache or the files, such as StorageDir, needs the driver field beside it.
+// when the app declares the field, and then it must be set. A setting of one
+// of the four, such as StorageDir, needs the driver field beside it.
 // The app keeps the blank imports in drivers.go:
 //
 //	import (
@@ -723,16 +723,16 @@ func openCache(ctx context.Context, app reflect.Value, cfg cache.Config) (*cache
 
 // drivers are the config fields that name a service's driver, and the keys
 // they are read from. New builds a service only when the app declares its
-// field. settings, when set, is the service's config: a field for one of its
-// settings needs the driver field too.
+// field. settings is the service's config: a field for one of its settings
+// needs the driver field too.
 var drivers = []struct {
 	field, key, prefix string
 	settings           reflect.Type
 }{
 	{"CacheDriver", "CACHE_DRIVER", "Cache", reflect.TypeFor[cache.Config]()},
 	{"StorageDriver", "STORAGE_DRIVER", "Storage", reflect.TypeFor[storage.Config]()},
-	{"SessionDriver", "SESSION_DRIVER", "Session", nil},
-	{"RateLimitDriver", "RATELIMIT_DRIVER", "RateLimit", nil},
+	{"SessionDriver", "SESSION_DRIVER", "Session", reflect.TypeFor[session.Config]()},
+	{"RateLimitDriver", "RATELIMIT_DRIVER", "RateLimit", reflect.TypeFor[ratelimit.StoreConfig]()},
 }
 
 // checkDrivers refuses a config with a setting of a service but no driver
@@ -761,10 +761,6 @@ func checkDrivers(app reflect.Value) error {
 // settingOf returns the first field of the app that is a setting of the
 // service whose config is settings, or "" when it has none.
 func settingOf(app reflect.Value, prefix string, settings reflect.Type) string {
-	if settings == nil {
-		return ""
-	}
-
 	for f := range settings.Fields() {
 		if declares(app, prefix+f.Name) {
 			return prefix + f.Name
