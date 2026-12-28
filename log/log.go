@@ -443,7 +443,8 @@ func scrub(groups []string, a slog.Attr) slog.Attr {
 
 		return slog.String(a.Key, text(v.Method+" "+v.URL.Path))
 	case error:
-		return slog.String(a.Key, text(v.Error()))
+		// fmt writes <nil> for a nil pointer, whose Error may panic.
+		return slog.String(a.Key, text(fmt.Sprint(v)))
 	case map[string]string:
 		out := make(map[string]string, len(v))
 		for k, s := range v {

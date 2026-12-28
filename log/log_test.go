@@ -428,6 +428,25 @@ func TestWithNested(t *testing.T) {
 	}
 }
 
+// codeError is an error whose Error needs a value.
+type codeError struct{ code int }
+
+// Error returns the code.
+func (e *codeError) Error() string { return fmt.Sprint("code ", e.code) }
+
+// TestNilError checks that a nil pointer in an error is logged as <nil>, and
+// does not panic out of the logger.
+func TestNilError(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		var out bytes.Buffer
+		var none *codeError
+		logger(t, &out, format, "info").Info(t.Context(), "m", "error", error(none), "list", []any{none, &codeError{7}})
+		if got := out.String(); !strings.Contains(got, "<nil>") && !strings.Contains(got, `\u003cnil`) || !strings.Contains(got, "code 7") {
+			t.Errorf("%s: line = %s", format, got)
+		}
+	}
+}
+
 // TestSharedRecord checks that adding the pairs of the context does not change
 // a record other handlers share.
 func TestSharedRecord(t *testing.T) {
