@@ -493,18 +493,30 @@ func (w *Workers) run(base context.Context, st Store, s snapshot, j Record) erro
 }
 
 // call runs h on payload within h's timeout, and returns the stack of a
-// panic with its error.
+// panic with its error. An error whose methods panic, such as a nil pointer,
+// counts as a panic of the handler.
 func call(ctx context.Context, h *handler, payload string) (stack []byte, err error) {
+	stop := false
 	defer func() {
 		if v := recover(); v != nil {
 			stack, err = debug.Stack(), fmt.Errorf("panic: %v", v)
+			if stop {
+				err = Stop(err)
+			}
 		}
 	}()
 
 	ctx, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
 
-	return nil, h.run(ctx, payload)
+	// Read the error once here, where a panic of its methods is caught.
+	if err = h.run(ctx, payload); err != nil {
+		_, stop = errors.AsType[stopError](err)
+		_ = err.Error()
+		_ = errors.Is(err, errStopped)
+	}
+
+	return nil, err
 }
 
 // record writes how j's try ended, err nil for success, logs a failure and
