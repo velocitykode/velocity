@@ -419,7 +419,7 @@ func TestSuiteNotices(t *testing.T) {
 }
 
 // ledgerRead is the SQL Migrate and Status read the whole ledger with.
-const ledgerRead = `SELECT name, hash, ran_at, ms FROM velocity_migrations`
+const ledgerRead = `SELECT name, hash, ran_at, ms FROM migrations`
 
 // ranRow returns SQL that reads one ledger row for name, of a file whose
 // text is sql.
@@ -437,7 +437,7 @@ func TestSuiteCatches(t *testing.T) {
 
 	// The raced test's first file reads as ran, and the second as changed.
 	raced := both(
-		swap(is(ledgerRead), 0, ranRow("0001_a.sql", `INSERT INTO velocity_migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', 'other', CURRENT_TIMESTAMP, 0)`)),
+		swap(is(ledgerRead), 0, ranRow("0001_a.sql", `INSERT INTO migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', 'other', CURRENT_TIMESTAMP, 0)`)),
 		swap(holds("WHERE name = $1"), 0, `SELECT '0002_b.sql' AS name, 'other' AS hash, CURRENT_TIMESTAMP AS ran_at, 0 AS ms`),
 	)
 
@@ -449,10 +449,11 @@ func TestSuiteCatches(t *testing.T) {
 	}{
 		{"Migrate", db.SQLite, adminRan, "ran 0001_users.sql 0002_keys.sqlite.sql, want"},
 		{"MigrateConcurrent", db.SQLite, adminRan, "want 4 files once"},
-		{"MigrateConcurrent", db.SQLite, swap(holds("SELECT count(*) FROM velocity_migrations"), 0, "SELECT 5"), "ledger [5]"},
+		{"MigrateConcurrent", db.SQLite, swap(holds("SELECT count(*) FROM migrations"), 0, "SELECT 5"), "ledger [5]"},
 		{"MigrateFails", db.SQLite, swap(holds("SELECT count(*) FROM b"), 0, "SELECT 0"), "tables b and c"},
-		{"MigrateBadLedger", db.SQLite, swap(holds("CREATE TABLE velocity_migrations (x INTEGER)"), 0, "SELECT 1"), "Migrate: no error"},
-		{"MigrateBadLedger", db.SQLite, swap(holds("CREATE TABLE velocity_migrations (x INTEGER)"), 0, "SELECT 1"), "Status: no error"},
+		{"MigrateBadLedger", db.SQLite, swap(holds("pragma_table_info"), 0, "SELECT 'migrations' AS tbl, column1 AS col FROM (VALUES ('name'), ('hash'), ('ran_at'), ('ms'))"), "want \"belongs to something else\""},
+		{"MigrateOldLedger", db.SQLite, swap(holds("pragma_table_info"), 0, "SELECT '' AS tbl, '' AS col"), "Migrate: "},
+		{"MigrateTwoLedgers", db.SQLite, swap(holds("NOT EXISTS (SELECT 1 FROM migrations)"), 0, "SELECT 1 WHERE false"), "want \"the table migrations is empty\""},
 		{"MigrateTxStatement", db.SQLite, swap(holds("SELECT count(*) FROM a"), 0, "SELECT 0"), "0001_a.sql ran"},
 		{"MigrateRaced", db.SQLite, raced, "ran []; want [0001_a.sql]"},
 		{"MigrateRaced", db.SQLite, swap(holds("SELECT * FROM b"), 0, "SELECT 1"), "table b exists"},

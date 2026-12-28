@@ -67,6 +67,8 @@ func Tests() map[string]Test {
 		"MigrateConcurrent":   testMigrateConcurrent,
 		"MigrateCommitFails":  testMigrateCommitFails,
 		"MigrateBadLedger":    testMigrateBadLedger,
+		"MigrateOldLedger":    testMigrateOldLedger,
+		"MigrateTwoLedgers":   testMigrateTwoLedgers,
 		"MigrateTxStatement":  testMigrateTxStatement,
 		"MigrateDone":         testMigrateDone,
 		"Migrations":          testMigrations,

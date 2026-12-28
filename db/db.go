@@ -48,7 +48,7 @@
 //	hits, err := db.Query[Hit](ctx, d, `SELECT id FROM docs ORDER BY embedding <=> $1 LIMIT 10`, v)
 //
 // Migrate runs migration files, plain SQL, once each and in name order, and
-// records each in the velocity_migrations table. The app's ./app db migrate
+// records each in the table migrations. The app's ./app db migrate
 // and ./app db status, velocity's built-ins, run the files in the folder
 // Config.Migrations names, database/migrations unless the app sets
 // DBMigrations; velocity.SeedCommand gives db seed, which runs a Seed.

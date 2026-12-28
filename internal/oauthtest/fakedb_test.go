@@ -426,31 +426,52 @@ func none(*store, []driver.Value) (result, error) { return result{}, nil }
 
 // init adds every statement.
 func init() {
-	clients, grants, tokens, regs, ledger := []string{"oauth_clients"}, []string{"oauth_grants"}, []string{"oauth_tokens"}, []string{"oauth_registrations"}, []string{"velocity_migrations"}
+	clients, grants, tokens, regs, ledger := []string{"oauth_clients"}, []string{"oauth_grants"}, []string{"oauth_tokens"}, []string{"oauth_registrations"}, []string{"migrations"}
 	both := []string{"oauth_clients", "oauth_grants"}
 
 	// The ledger of db.Migrate.
-	handlers[words(`CREATE TABLE IF NOT EXISTS velocity_migrations (
+	handlers[words(`CREATE TABLE IF NOT EXISTS migrations (
 	name TEXT PRIMARY KEY,
 	hash TEXT NOT NULL,
 	ran_at TIMESTAMP NOT NULL,
 	ms BIGINT NOT NULL
 )`)] = handler{run: func(s *store, _ []driver.Value) (result, error) {
-		if s.tables["velocity_migrations"] == nil {
-			s.tables["velocity_migrations"] = &table{}
+		if s.tables["migrations"] == nil {
+			s.tables["migrations"] = &table{}
 		}
 
 		return result{}, nil
 	}}
 	ranCols := []string{"name", "hash", "ran_at", "ms"}
-	on(`SELECT name, hash, ran_at, ms FROM velocity_migrations`, ledger, func(s *store, _ []driver.Value) (result, error) {
-		return pick(s.tables["velocity_migrations"], ranCols, func(row) bool { return true }), nil
+	for _, q := range []string{
+		`SELECT 'migrations' AS tbl, name AS col FROM pragma_table_info('migrations', 'main')
+UNION ALL SELECT 'velocity_migrations', name FROM pragma_table_info('velocity_migrations', 'main')`,
+		`SELECT c.relname::text AS tbl, coalesce(a.attname::text, '') AS col
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = current_schema() AND c.relname IN ('migrations', 'velocity_migrations')`,
+	} {
+		handlers[words(q)] = handler{run: func(s *store, _ []driver.Value) (result, error) {
+			r := result{cols: []string{"tbl", "col"}}
+			if s.tables["migrations"] != nil {
+				for _, col := range ranCols {
+					r.rows = append(r.rows, []driver.Value{"migrations", col})
+				}
+			}
+
+			return r, nil
+		}}
+	}
+
+	on(`SELECT name, hash, ran_at, ms FROM migrations`, ledger, func(s *store, _ []driver.Value) (result, error) {
+		return pick(s.tables["migrations"], ranCols, func(row) bool { return true }), nil
 	})
-	on(`SELECT name, hash, ran_at, ms FROM velocity_migrations WHERE name = $1`, ledger, func(s *store, a []driver.Value) (result, error) {
-		return pick(s.tables["velocity_migrations"], ranCols, func(r row) bool { return same(r["name"], a[0]) }), nil
+	on(`SELECT name, hash, ran_at, ms FROM migrations WHERE name = $1`, ledger, func(s *store, a []driver.Value) (result, error) {
+		return pick(s.tables["migrations"], ranCols, func(r row) bool { return same(r["name"], a[0]) }), nil
 	})
-	on(`INSERT INTO velocity_migrations (name, hash, ran_at, ms) VALUES ($1, $2, $3, $4)`, ledger, func(s *store, a []driver.Value) (result, error) {
-		return result{n: 1}, insert(s.tables["velocity_migrations"], []string{"name"}, row{}, row{"name": a[0], "hash": a[1], "ran_at": a[2], "ms": a[3]})
+	on(`INSERT INTO migrations (name, hash, ran_at, ms) VALUES ($1, $2, $3, $4)`, ledger, func(s *store, a []driver.Value) (result, error) {
+		return result{n: 1}, insert(s.tables["migrations"], []string{"name"}, row{}, row{"name": a[0], "hash": a[1], "ran_at": a[2], "ms": a[3]})
 	})
 
 	// The table checks: a table of the app's own passes SELECT 1, not the

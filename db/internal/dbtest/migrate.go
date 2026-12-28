@@ -96,7 +96,7 @@ func testMigrate(t T, each EachT) {
 		}
 
 		// The ledger holds a row per file.
-		n, err := db.Query[int64](ctx, d, `SELECT count(*) FROM velocity_migrations WHERE hash <> '' AND ms >= 0`)
+		n, err := db.Query[int64](ctx, d, `SELECT count(*) FROM migrations WHERE hash <> '' AND ms >= 0`)
 		if err != nil || n[0] != 3 {
 			t.Fatalf("ledger %v, %v", n, err)
 		}
@@ -215,7 +215,7 @@ func testMigrateConcurrent(t T, each EachT) {
 			t.Fatalf("ran %v and %v; want 4 files once", Names(ran[0]), Names(ran[1]))
 		}
 
-		n, err := db.Query[int64](ctx, d, `SELECT count(*) FROM velocity_migrations`)
+		n, err := db.Query[int64](ctx, d, `SELECT count(*) FROM migrations`)
 		if err != nil || n[0] != 4 {
 			t.Fatalf("ledger %v, %v", n, err)
 		}
@@ -239,23 +239,182 @@ INSERT INTO a (id, parent) VALUES (1, 99)`)},
 	})
 }
 
+// The columns of the ledger, and a row of a file that no test has.
+const (
+	ledgerCols = ` (name TEXT PRIMARY KEY, hash TEXT NOT NULL, ran_at TIMESTAMP NOT NULL, ms BIGINT NOT NULL)`
+	ledgerRow  = ` (name, hash, ran_at, ms) VALUES ('0000_gone.sql', 'x', CURRENT_TIMESTAMP, 0)`
+)
+
+// testMigrateBadLedger checks that Migrate and Status stop at a table
+// migrations of another tool, say so and change nothing, also beside a ledger
+// under its earlier name.
 func testMigrateBadLedger(t T, each EachT) {
 	each(t, func(t T, d *db.DB) {
-		// A table of the ledger's name but not its columns fails both.
+		// Another tool's table under the ledger's earlier name.
 		ctx := t.Context()
-		if _, err := db.Exec(ctx, d, `CREATE TABLE velocity_migrations (x INTEGER)`); err != nil {
-			t.Fatal(err)
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE velocity_migrations (id INTEGER, name TEXT)`)))
+		stops(t, d, "the table velocity_migrations in this database belongs to something else")
+		must(t, execErr(db.Exec(ctx, d, `DROP TABLE velocity_migrations`)))
+
+		// Another tool's table under its name now.
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE migrations (id INTEGER, name TEXT, hash TEXT, batch INTEGER)`)))
+		must(t, execErr(db.Exec(ctx, d, `INSERT INTO migrations (id, name) VALUES (1, 'theirs')`)))
+		stops(t, d, "the table migrations in this database belongs to something else")
+		stops(t, d, "if it is a table of the app itself, rename that table")
+
+		// Their row is there, and no file ran.
+		names, err := db.Query[string](ctx, d, `SELECT name FROM migrations WHERE id = 1 AND batch IS NULL`)
+		if err != nil || len(names) != 1 || names[0] != "theirs" {
+			t.Errorf("their table holds %v, %v", names, err)
 		}
 
-		if _, err := lib.migrate(ctx, d, Migrations()); err == nil {
-			t.Error("Migrate: no error")
+		if _, err := db.Query[int64](ctx, d, `SELECT count(*) FROM users`); err == nil {
+			t.Error("a file ran")
 		}
 
-		if _, err := lib.status(ctx, d, Migrations()); err == nil {
-			t.Error("Status: no error")
-		}
-
+		// A ledger under its earlier name changes nothing: the name is taken.
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE velocity_migrations`+ledgerCols)))
+		stops(t, d, "belongs to something else")
 	})
+}
+
+// testMigrateOldLedger checks that Migrate and Status stop at a ledger under
+// its earlier name and give the line that renames it, and that both go on
+// with its rows after that line, also when a table of the earlier name is
+// made again.
+func testMigrateOldLedger(t T, each EachT) {
+	each(t, func(t T, d *db.DB) {
+		ctx := t.Context()
+		const line = "ALTER TABLE velocity_migrations RENAME TO migrations"
+		fsys := Migrations()
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE velocity_migrations`+ledgerCols)))
+		must(t, execErr(db.Exec(ctx, d, `INSERT INTO velocity_migrations`+ledgerRow)))
+		if d.Engine() == db.SQLite {
+			stops(t, d, "try again: "+line)
+		} else {
+			stops(t, d, ".velocity_migrations RENAME TO migrations")
+		}
+
+		// Nothing changed: no table migrations, and no file ran.
+		if _, err := db.Query[int64](ctx, d, `SELECT count(*) FROM migrations`); err == nil {
+			t.Error("a table migrations was made")
+		}
+
+		if _, err := db.Query[int64](ctx, d, `SELECT count(*) FROM users`); err == nil {
+			t.Error("a file ran")
+		}
+
+		// After the line the ledger holds its row, also when the line is run
+		// again and fails, and the files run.
+		must(t, execErr(db.Exec(ctx, d, line)))
+		if _, err := db.Exec(ctx, d, line); err == nil {
+			t.Error("the line ran twice")
+		}
+
+		if ran, err := lib.migrate(ctx, d, fsys); err != nil || len(ran) != 3 {
+			t.Errorf("after the rename ran %v, %v, want 3 files", Names(ran), err)
+		}
+
+		n, err := db.Query[int64](ctx, d, `SELECT count(*) FROM migrations`)
+		if err != nil || n[0] != 4 {
+			t.Errorf("ledger %v, %v, want 4 rows", n, err)
+		}
+
+		// With both tables there the ledger is the one named migrations.
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE velocity_migrations`+ledgerCols)))
+		if ran, err := lib.migrate(ctx, d, fsys); err != nil || len(ran) != 0 {
+			t.Errorf("with both tables ran %v, %v, want none", Names(ran), err)
+		}
+
+		files, err := lib.status(ctx, d, fsys)
+		if err != nil || len(files) != 3 || !files[0].Ran || !files[2].Ran {
+			t.Errorf("with both tables status %+v, %v, want 3 files that ran", files, err)
+		}
+	})
+}
+
+// testMigrateTwoLedgers checks that Migrate and Status stop when the ledger is
+// empty and the one under its earlier name has rows, and that both go on with
+// those rows after the line to run. With rows in both, or in neither, the
+// ledger is the one named migrations.
+func testMigrateTwoLedgers(t T, each EachT) {
+	each(t, func(t T, d *db.DB) {
+		// Two empty ledgers: nothing ran.
+		ctx := t.Context()
+		const line = "INSERT INTO migrations (name, hash, ran_at, ms) SELECT name, hash, ran_at, ms FROM velocity_migrations"
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE migrations`+ledgerCols)))
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE velocity_migrations`+ledgerCols)))
+		if files, err := lib.status(ctx, d, Migrations()); err != nil || len(files) != 3 || files[0].Ran {
+			t.Errorf("two empty ledgers: status %+v, %v, want 3 pending", files, err)
+		}
+
+		// Rows under the earlier name alone: both stop.
+		must(t, execErr(db.Exec(ctx, d, `INSERT INTO velocity_migrations`+ledgerRow)))
+		stops(t, d, "the table migrations is empty")
+		stops(t, d, "velocity_migrations can stay")
+		if d.Engine() == db.SQLite {
+			stops(t, d, "try again: "+line)
+		}
+
+		// Nothing changed: the tables hold what they held, and no file ran.
+		n, err := db.Query[int64](ctx, d, `SELECT (SELECT count(*) FROM migrations) * 10 + (SELECT count(*) FROM velocity_migrations)`)
+		if err != nil || n[0] != 1 {
+			t.Errorf("rows %v, %v, want 0 and 1", n, err)
+		}
+
+		if _, err := db.Query[int64](ctx, d, `SELECT count(*) FROM users`); err == nil {
+			t.Error("a file ran")
+		}
+
+		// After the line the ledger holds its row, and the files run.
+		must(t, execErr(db.Exec(ctx, d, line)))
+		if ran, err := lib.migrate(ctx, d, Migrations()); err != nil || len(ran) != 3 {
+			t.Errorf("after the line ran %v, %v, want 3 files", Names(ran), err)
+		}
+
+		n, err = db.Query[int64](ctx, d, `SELECT count(*) FROM migrations`)
+		if err != nil || n[0] != 4 {
+			t.Errorf("ledger %v, %v, want 4 rows", n, err)
+		}
+
+		// The line run again fails and changes nothing.
+		if _, err := db.Exec(ctx, d, line); err == nil {
+			t.Error("the line ran twice")
+		}
+
+		// With rows in both, the one named migrations counts.
+		if ran, err := lib.migrate(ctx, d, Migrations()); err != nil || len(ran) != 0 {
+			t.Errorf("with rows in both ran %v, %v, want none", Names(ran), err)
+		}
+
+		// Rows of a table of that name that is no ledger do not count.
+		must(t, execErr(db.Exec(ctx, d, `DELETE FROM migrations`)))
+		must(t, execErr(db.Exec(ctx, d, `DROP TABLE velocity_migrations`)))
+		must(t, execErr(db.Exec(ctx, d, `CREATE TABLE velocity_migrations (id INTEGER)`)))
+		must(t, execErr(db.Exec(ctx, d, `INSERT INTO velocity_migrations VALUES (1)`)))
+		if files, err := lib.status(ctx, d, Migrations()); err != nil || len(files) != 3 || files[0].Ran {
+			t.Errorf("beside another table: status %+v, %v, want 3 pending", files, err)
+		}
+	})
+}
+
+// must ends t on an error.
+func must(t T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stops fails t unless Migrate and Status both fail with want in the error.
+func stops(t T, d *db.DB, want string) {
+	if _, err := lib.migrate(t.Context(), d, Migrations()); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Migrate: %v, want %q", err, want)
+	}
+
+	if _, err := lib.status(t.Context(), d, Migrations()); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Status: %v, want %q", err, want)
+	}
 }
 
 // testMigrateTxStatement checks that a file which would end its own
@@ -406,7 +565,7 @@ func testMigrateRaced(t T, each EachT) {
 	each(t, func(t T, d *db.DB) {
 		ctx := t.Context()
 		fsys := fstest.MapFS{
-			"0001_a.sql": {Data: []byte(`INSERT INTO velocity_migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', 'other', CURRENT_TIMESTAMP, 0)`)},
+			"0001_a.sql": {Data: []byte(`INSERT INTO migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', 'other', CURRENT_TIMESTAMP, 0)`)},
 			"0002_b.sql": {Data: []byte(`CREATE TABLE b (id INTEGER)`)},
 		}
 
@@ -436,7 +595,7 @@ func testMigrateRacedSame(t T, each EachT) {
 		second := `CREATE TABLE b (id INTEGER)`
 		sum := sha256.Sum256([]byte(second))
 		fsys := fstest.MapFS{
-			"0001_a.sql": {Data: []byte(`INSERT INTO velocity_migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', '` + hex.EncodeToString(sum[:]) + `', CURRENT_TIMESTAMP, 0)`)},
+			"0001_a.sql": {Data: []byte(`INSERT INTO migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', '` + hex.EncodeToString(sum[:]) + `', CURRENT_TIMESTAMP, 0)`)},
 			"0002_b.sql": {Data: []byte(second)},
 		}
 

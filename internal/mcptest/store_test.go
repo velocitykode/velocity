@@ -22,7 +22,7 @@ const (
 	settleRow    = `AND owner = $6 AND state = 'running'`
 	countRows    = `SELECT COUNT(*) FROM mcp_approvals WHERE server`
 	trimRows     = `DELETE FROM mcp_approvals WHERE id IN`
-	ledger       = `CREATE TABLE IF NOT EXISTS velocity_migrations`
+	ledger       = `CREATE TABLE IF NOT EXISTS migrations`
 	keepDigest   = `INSERT INTO mcp_agent_digests (pause_id, call_id, digest, created_at) VALUES ($1`
 	readDigest   = `SELECT digest FROM`
 	pruneDigests = `DELETE FROM mcp_agent_digests WHERE created_at`

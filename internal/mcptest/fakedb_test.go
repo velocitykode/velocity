@@ -232,11 +232,16 @@ func (m *memDB) exec(raw, q string, args []driver.Value) answer {
 	switch {
 	case strings.HasPrefix(q, "SELECT pg_advisory"), strings.HasPrefix(q, "SET LOCAL"):
 		return answer{cols: []string{"x"}, rows: [][]driver.Value{{int64(0)}}}
-	case q == `SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'velocity_migrations'`,
-		q == `SELECT to_regclass('velocity_migrations') IS NOT NULL`:
-		_, ok := m.tables["velocity_migrations"]
+	case strings.Contains(q, " AS tbl, "):
+		// The columns of the ledger, once it is there.
+		a := answer{cols: []string{"tbl", "col"}}
+		if _, ok := m.tables["migrations"]; ok {
+			for _, col := range []string{"name", "hash", "ran_at", "ms"} {
+				a.rows = append(a.rows, []driver.Value{"migrations", col})
+			}
+		}
 
-		return answer{cols: []string{"x"}, rows: [][]driver.Value{{ok}}}
+		return a
 	case strings.Contains(q, "CREATE "):
 		return m.create(raw)
 	case q == "SELECT 1":

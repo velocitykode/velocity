@@ -47,12 +47,131 @@ type Migration struct {
 }
 
 // ledger makes the table that records each migration that ran.
-const ledger = `CREATE TABLE IF NOT EXISTS velocity_migrations (
+const ledger = `CREATE TABLE IF NOT EXISTS migrations (
 	name TEXT PRIMARY KEY,
 	hash TEXT NOT NULL,
 	ran_at TIMESTAMP NOT NULL,
 	ms BIGINT NOT NULL
 )`
+
+// ledgerCols are the columns that tell the ledger from another tool's table
+// of the same name.
+var ledgerCols = []string{"name", "hash", "ran_at", "ms"}
+
+// tableCol is a column of a table; Col is empty for a table without any.
+type tableCol struct {
+	Table string `db:"tbl"`
+	Col   string `db:"col"`
+}
+
+// The columns of the ledger, by its name now and the one it had before. On
+// Postgres both are looked for in the schema new tables go to, since a table
+// in another schema on the search path may be another app's.
+const (
+	sqliteCols = `SELECT 'migrations' AS tbl, name AS col FROM pragma_table_info('migrations', 'main')
+UNION ALL SELECT 'velocity_migrations', name FROM pragma_table_info('velocity_migrations', 'main')`
+	postgresCols = `SELECT c.relname::text AS tbl, coalesce(a.attname::text, '') AS col
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = current_schema() AND c.relname IN ('migrations', 'velocity_migrations')`
+)
+
+// errForeign returns the error for table, a name of the ledger that something
+// else has.
+func errForeign(table string) error {
+	return fmt.Errorf("db: the table %s in this database belongs to something else: it does not have the columns name, hash, ran_at and ms; nothing was changed; if it is a table of the app itself, rename that table; if not, give the app a database of its own, or on Postgres a schema of its own", table)
+}
+
+// lostRows returns a row when the ledger is empty and the one under its
+// earlier name is not, as after an older backup was restored.
+const lostRows = `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM migrations) AND EXISTS (SELECT 1 FROM velocity_migrations)`
+
+// errRename returns the error for a ledger under the name it had before, with
+// the line to run. With empty, an empty ledger is there too, and that line
+// copies the rows to it: run twice it fails, where a drop would lose them.
+func errRename(ctx context.Context, q Querier, empty bool) error {
+	// Name the schema on Postgres: psql may look in another one first.
+	schema := ""
+	if q.Engine() == Postgres {
+		names, err := Query[string](ctx, q, `SELECT current_schema()::text`)
+		if err != nil {
+			return err
+		}
+
+		schema = `"` + strings.ReplaceAll(names[0], `"`, `""`) + `".`
+	}
+
+	// Put the reason before the line.
+	why := "the table of the migrations that ran is now named migrations"
+	line := "ALTER TABLE " + schema + "velocity_migrations RENAME TO migrations"
+	if empty {
+		why = "the table migrations is empty, and velocity_migrations, its earlier name, has the migrations that ran; nothing was changed; the line copies them, and velocity_migrations can stay"
+		line = "INSERT INTO " + schema + "migrations (name, hash, ran_at, ms) SELECT name, hash, ran_at, ms FROM " + schema + "velocity_migrations"
+	}
+
+	return fmt.Errorf("db: %s; stop every running copy of the app, run this once on the database, then try again: %s", why, line)
+}
+
+// isLedger reports whether a table with cols is a ledger. It may have more
+// columns, but no fewer.
+func isLedger(cols []string) bool {
+	for _, c := range ledgerCols {
+		if !slices.Contains(cols, c) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// hasLedger reports whether q's database has the ledger. It fails, before
+// anything is written, when the ledger has the name it had before, also with
+// an empty one beside it, or when another tool's table has either name.
+func hasLedger(ctx context.Context, q Querier) (bool, error) {
+	// List the columns of both names.
+	cols := constant(sqliteCols)
+	if q.Engine() == Postgres {
+		cols = postgresCols
+	}
+
+	rows, err := Query[tableCol](ctx, q, cols)
+	if err != nil {
+		return false, err
+	}
+
+	have := map[string][]string{}
+	for _, r := range rows {
+		have[r.Table] = append(have[r.Table], r.Col)
+	}
+
+	// Stop at another tool's table, or at the earlier name alone.
+	now, before := have["migrations"], have["velocity_migrations"]
+	switch {
+	case len(now) == 0 && len(before) == 0:
+		return false, nil
+	case len(now) == 0 && !isLedger(before):
+		return false, errForeign("velocity_migrations")
+	case len(now) == 0:
+		return false, errRename(ctx, q, false)
+	case !isLedger(now):
+		return false, errForeign("migrations")
+	}
+
+	// An empty ledger does not hide the rows under its earlier name.
+	if isLedger(before) {
+		lost, err := Query[int64](ctx, q, lostRows)
+		if err != nil {
+			return false, err
+		}
+
+		if len(lost) > 0 {
+			return false, errRename(ctx, q, true)
+		}
+	}
+
+	return true, nil
+}
 
 // ranRow is a row of the ledger.
 type ranRow struct {
@@ -63,11 +182,12 @@ type ranRow struct {
 }
 
 // Migrate runs the files in fsys not yet run on d, in name order, each in its
-// own transaction with its row in velocity_migrations, and returns those it
+// own transaction with its row in the table migrations, and returns those it
 // ran; NAME.sql runs on both engines, NAME.postgres.sql and NAME.sqlite.sql on
 // one. It runs none when a ran file changed (ErrChanged) or a file holds
 // ABORT, BEGIN, COMMIT, END, RELEASE, ROLLBACK, SAVEPOINT or START, and waits
-// while another process migrates.
+// while another process migrates. It changes nothing when the table migrations
+// is another tool's, or still has the name it had before.
 func Migrate(ctx context.Context, d *DB, fsys fs.FS) ([]Migration, error) {
 	return migrate(ctx, d, fsys, func(Migration) {})
 }
@@ -93,7 +213,9 @@ func migrate(ctx context.Context, d *DB, fsys fs.FS, each func(Migration)) (_ []
 	defer conn.Close()
 
 	// Wait for other processes to finish migrating. SQLite's write lock,
-	// taken by each transaction, does the same there.
+	// taken by each transaction, does the same there. The lock keeps its
+	// earlier name: during a deploy it also holds back a copy of the app
+	// that writes the ledger under that name.
 	q := &connQ{on{r: conn, driver: d.driver}}
 	if d.Engine() == Postgres {
 		wait, cancel := context.WithTimeout(ctx, lockWait)
@@ -112,9 +234,17 @@ func migrate(ctx context.Context, d *DB, fsys fs.FS, each func(Migration)) (_ []
 		}()
 	}
 
-	// Make the ledger, then refuse to run anything if a file changed.
-	if _, err := Exec(ctx, q, ledger); err != nil {
+	// Find the ledger or make it, then refuse to run anything if a file
+	// changed.
+	found, err := hasLedger(ctx, q)
+	if err != nil {
 		return nil, err
+	}
+
+	if !found {
+		if _, err := Exec(ctx, q, ledger); err != nil {
+			return nil, err
+		}
 	}
 
 	ran, err := ranRows(ctx, q)
@@ -169,7 +299,7 @@ func runFile(ctx context.Context, d *DB, conn *sql.Conn, f Migration) (Migration
 
 	var rows []ranRow
 	if err == nil {
-		rows, err = Query[ranRow](ctx, tx, `SELECT name, hash, ran_at, ms FROM velocity_migrations WHERE name = $1`, f.Name)
+		rows, err = Query[ranRow](ctx, tx, `SELECT name, hash, ran_at, ms FROM migrations WHERE name = $1`, f.Name)
 	}
 
 	switch {
@@ -198,7 +328,7 @@ func runFile(ctx context.Context, d *DB, conn *sql.Conn, f Migration) (Migration
 	}
 
 	f.Ran, f.RanAt, f.Ms = true, start.UTC().Truncate(time.Microsecond), time.Since(start).Milliseconds()
-	_, err = Exec(ctx, tx, `INSERT INTO velocity_migrations (name, hash, ran_at, ms) VALUES ($1, $2, $3, $4)`, f.Name, f.Hash, f.RanAt, f.Ms)
+	_, err = Exec(ctx, tx, `INSERT INTO migrations (name, hash, ran_at, ms) VALUES ($1, $2, $3, $4)`, f.Name, f.Hash, f.RanAt, f.Ms)
 	if err == nil {
 		err = mapErr(d.driver, sqltx.Commit())
 	}
@@ -216,7 +346,8 @@ func runFile(ctx context.Context, d *DB, conn *sql.Conn, f Migration) (Migration
 }
 
 // Status returns each migration file in fsys for d's engine, in name order,
-// with whether it ran on d and whether it changed after. It changes nothing.
+// with whether it ran on d and whether it changed after. It changes nothing,
+// and fails where Migrate would for the table migrations.
 func Status(ctx context.Context, d *DB, fsys fs.FS) ([]Migration, error) {
 	// Read the files.
 	files, err := load(fsys, d.Engine())
@@ -224,15 +355,14 @@ func Status(ctx context.Context, d *DB, fsys fs.FS) ([]Migration, error) {
 		return nil, err
 	}
 
-	// Without a ledger, nothing ran. Ask the engine's own catalog.
-	q := constant(`SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'velocity_migrations'`)
-	if d.Engine() == Postgres {
-		q = `SELECT to_regclass('velocity_migrations') IS NOT NULL`
+	// Without a ledger, nothing ran.
+	found, err := hasLedger(ctx, d)
+	if err != nil {
+		return nil, err
 	}
 
-	found, err := Query[bool](ctx, d, q)
-	if err != nil || !found[0] {
-		return files, err
+	if !found {
+		return files, nil
 	}
 
 	// Mark each file that ran.
@@ -252,7 +382,7 @@ func Status(ctx context.Context, d *DB, fsys fs.FS) ([]Migration, error) {
 
 // ranRows returns the ledger's rows by name.
 func ranRows(ctx context.Context, q Querier) (map[string]ranRow, error) {
-	rows, err := Query[ranRow](ctx, q, `SELECT name, hash, ran_at, ms FROM velocity_migrations`)
+	rows, err := Query[ranRow](ctx, q, `SELECT name, hash, ran_at, ms FROM migrations`)
 	if err != nil {
 		return nil, err
 	}

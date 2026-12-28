@@ -51,7 +51,7 @@ func timeValue(p *time.Time) driver.Value {
 	return *p
 }
 
-// ledgerRow is one velocity_migrations row.
+// ledgerRow is one migrations row.
 type ledgerRow struct {
 	name, hash string
 	ranAt      time.Time
@@ -239,9 +239,19 @@ var errNoTable = errors.New("fake: no such table: api_keys")
 func (st *store) answer(q string, args []driver.Value) answer {
 	// The migrations ledger.
 	switch {
-	case strings.HasPrefix(q, "CREATE TABLE IF NOT EXISTS velocity_migrations"):
+	case strings.Contains(q, " AS tbl, "):
+		// Without a row the ledger is made again, which changes nothing.
+		a := answer{cols: []string{"tbl", "col"}}
+		if len(st.ledger) > 0 {
+			for _, col := range []string{"name", "hash", "ran_at", "ms"} {
+				a.rows = append(a.rows, []driver.Value{"migrations", col})
+			}
+		}
+
+		return a
+	case strings.HasPrefix(q, "CREATE TABLE IF NOT EXISTS migrations"):
 		return answer{}
-	case strings.HasPrefix(q, "SELECT name, hash, ran_at, ms FROM velocity_migrations"):
+	case strings.HasPrefix(q, "SELECT name, hash, ran_at, ms FROM migrations"):
 		a := answer{cols: []string{"name", "hash", "ran_at", "ms"}}
 		for _, name := range slices.Sorted(maps.Keys(st.ledger)) {
 			r := st.ledger[name]
@@ -251,7 +261,7 @@ func (st *store) answer(q string, args []driver.Value) answer {
 		}
 
 		return a
-	case strings.HasPrefix(q, "INSERT INTO velocity_migrations"):
+	case strings.HasPrefix(q, "INSERT INTO migrations"):
 		st.ledger[args[0].(string)] = ledgerRow{args[0].(string), args[1].(string), args[2].(time.Time), args[3].(int64)}
 
 		return answer{n: 1}

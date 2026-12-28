@@ -180,7 +180,7 @@ func TestMigrationsCLI(t *testing.T) {
 func TestMigrateUnreadableRow(t *testing.T) {
 	each(t, func(t *testing.T, d *db.DB) {
 		fsys := fstest.MapFS{
-			"0001_a.sql": {Data: []byte(`INSERT INTO velocity_migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', 'other', 'not a time', 0)`)},
+			"0001_a.sql": {Data: []byte(`INSERT INTO migrations (name, hash, ran_at, ms) VALUES ('0002_b.sql', 'other', 'not a time', 0)`)},
 			"0002_b.sql": {Data: []byte(`CREATE TABLE b (id INTEGER)`)},
 		}
 
@@ -240,5 +240,23 @@ func TestMigrateLocked(t *testing.T) {
 	// Once the lock is free the file runs.
 	if ran, err := db.Migrate(ctx, d, fsys); err != nil || len(ran) != 1 {
 		t.Fatalf("after: %v, %v", dbtest.Names(ran), err)
+	}
+}
+
+// TestMigrateTableCase checks that a table Migrations of another tool is
+// seen, as SQLite takes a name in any case.
+func TestMigrateTableCase(t *testing.T) {
+	d, err := dbOpen(t.Context(), "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	if _, err := db.Exec(t.Context(), d, `CREATE TABLE Migrations (id INTEGER, batch INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Migrate(t.Context(), d, dbtest.Migrations()); err == nil || !strings.Contains(err.Error(), "belongs to something else") {
+		t.Errorf("Migrate = %v, want it to stop", err)
 	}
 }

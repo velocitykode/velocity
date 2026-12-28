@@ -22,7 +22,7 @@ import (
 // The statements the rules pick, by words they hold; a leading = asks for
 // the whole statement.
 const (
-	kLedger     = "CREATE TABLE IF NOT EXISTS velocity_migrations"
+	kLedger     = "CREATE TABLE IF NOT EXISTS migrations"
 	kClient     = "origin FROM oauth_clients WHERE id = $1"
 	kAddClient  = "INSERT INTO oauth_clients (id, name, redirect_uris, secret_hash"
 	kDelClient  = "=DELETE FROM oauth_clients WHERE id = $1"
