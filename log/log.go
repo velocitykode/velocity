@@ -42,6 +42,10 @@
 // its line breaks, ESC and other control or format characters escaped, and
 // is cut at 8 KiB; a line is cut at 64 KiB.
 //
+// In a string or error the log masks the user info of a URL, the values of
+// secret keys in a query or fragment, and a token after Bearer, and no other
+// form. So a secret belongs in a config.Secret, never in the text of an error.
+//
 // Hide a value with a config.Secret, not with a method of a type of your
 // own: a string type is written as its text, whatever its String or
 // MarshalText says, and in a struct or a list a type is asked only as
@@ -434,8 +438,7 @@ func scrub(groups []string, a slog.Attr) slog.Attr {
 
 		return slog.String(a.Key, text(v.Method+" "+v.URL.Path))
 	case error:
-		// fmt writes <nil> for a nil pointer, whose Error may panic.
-		return slog.String(a.Key, text(fmt.Sprint(v)))
+		return slog.String(a.Key, text(errorText(v)))
 	case map[string]string:
 		out := make(map[string]string, len(v))
 		for k, s := range v {
@@ -472,6 +475,24 @@ func scrub(groups []string, a slog.Attr) slog.Attr {
 	}
 
 	return a
+}
+
+// errorText returns the text of err's Error. When Error panics it returns
+// what fmt writes then: <nil> for a nil pointer, else the panic.
+func errorText(err error) (s string) {
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+
+		s = fmt.Sprintf("%%!v(PANIC=Error method: %v)", v)
+		if rv := reflect.ValueOf(err); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			s = "<nil>"
+		}
+	}()
+
+	return err.Error()
 }
 
 // cond returns a when ok, else b.

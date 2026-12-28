@@ -447,6 +447,27 @@ func TestNilError(t *testing.T) {
 	}
 }
 
+// styledError is an error that fmt writes in another way than Error.
+type styledError struct{ err error }
+
+// Error returns the plain text.
+func (e styledError) Error() string { return "plain " + e.err.Error() }
+
+// Format writes another text.
+func (styledError) Format(f fmt.State, _ rune) { io.WriteString(f, "styled") }
+
+// TestErrorText checks that an error with a Format method is logged by its
+// Error text, and that an Error that panics does not end the program.
+func TestErrorText(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		var out bytes.Buffer
+		logger(t, &out, format, "info").Info(t.Context(), "m", "a", styledError{errors.New("one")}, "b", styledError{})
+		if got := out.String(); !strings.Contains(got, "plain one") || strings.Contains(got, "styled") || !strings.Contains(got, "PANIC=Error method: ") {
+			t.Errorf("%s: line = %s", format, got)
+		}
+	}
+}
+
 // TestSharedRecord checks that adding the pairs of the context does not change
 // a record other handlers share.
 func TestSharedRecord(t *testing.T) {
