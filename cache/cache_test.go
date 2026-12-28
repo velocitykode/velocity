@@ -1,891 +1,572 @@
-package cache_test
+package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/velocitykode/velocity/cache"
-	"github.com/velocitykode/velocity/cache/drivers"
+	"go.vel.build/velocity/config"
+	"go.vel.build/velocity/internal/jsonwire"
+	"go.vel.build/velocity/internal/testkit"
+	"go.vel.build/velocity/problem"
 )
 
-func TestMemoryStore(t *testing.T) {
-	store := drivers.NewMemoryStore("test")
-	store.Start()
-	defer func() { _ = store.Shutdown(context.Background()) }()
-
-	t.Run("GetSet", func(t *testing.T) {
-		// Test Put and Get
-		err := store.Put("key1", "value1", 1*time.Hour)
-		if err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-
-		val, found := store.Get("key1")
-		if !found {
-			t.Fatal("Key not found")
-		}
-		if val != "value1" {
-			t.Fatalf("Expected value1, got %v", val)
-		}
-	})
-
-	t.Run("GetString", func(t *testing.T) {
-		store.Put("str", "hello", 1*time.Hour)
-
-		str, found := store.GetString("str")
-		if !found {
-			t.Fatal("String not found")
-		}
-		if str != "hello" {
-			t.Fatalf("Expected hello, got %s", str)
-		}
-
-		// Test non-string value
-		store.Put("num", 123, 1*time.Hour)
-		_, found = store.GetString("num")
-		if found {
-			t.Fatal("Should not return non-string as string")
-		}
-	})
-
-	t.Run("Forever", func(t *testing.T) {
-		err := store.Forever("permanent", "forever")
-		if err != nil {
-			t.Fatalf("Forever failed: %v", err)
-		}
-
-		val, found := store.Get("permanent")
-		if !found {
-			t.Fatal("Permanent key not found")
-		}
-		if val != "forever" {
-			t.Fatalf("Expected forever, got %v", val)
-		}
-	})
-
-	t.Run("Forget", func(t *testing.T) {
-		store.Put("temp", "value", 1*time.Hour)
-
-		err := store.Forget("temp")
-		if err != nil {
-			t.Fatalf("Forget failed: %v", err)
-		}
-
-		_, found := store.Get("temp")
-		if found {
-			t.Fatal("Key should be forgotten")
-		}
-	})
-
-	t.Run("TTL", func(t *testing.T) {
-		// Test expiration
-		err := store.Put("expire", "value", 100*time.Millisecond)
-		if err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-
-		// Should exist immediately
-		if !store.Has("expire") {
-			t.Fatal("Key should exist")
-		}
-
-		// Wait for expiration
-		time.Sleep(150 * time.Millisecond)
-
-		// Should not exist after expiration
-		if store.Has("expire") {
-			t.Fatal("Key should have expired")
-		}
-	})
-
-	t.Run("Increment", func(t *testing.T) {
-		// Start from zero
-		val, err := store.Increment("counter", 1)
-		if err != nil {
-			t.Fatalf("Increment failed: %v", err)
-		}
-		if val != 1 {
-			t.Fatalf("Expected 1, got %d", val)
-		}
-
-		// Increment again
-		val, err = store.Increment("counter", 5)
-		if err != nil {
-			t.Fatalf("Increment failed: %v", err)
-		}
-		if val != 6 {
-			t.Fatalf("Expected 6, got %d", val)
-		}
-	})
-
-	t.Run("Decrement", func(t *testing.T) {
-		store.Put("counter2", int64(10), 1*time.Hour)
-
-		val, err := store.Decrement("counter2", 3)
-		if err != nil {
-			t.Fatalf("Decrement failed: %v", err)
-		}
-		if val != 7 {
-			t.Fatalf("Expected 7, got %d", val)
-		}
-	})
-
-	t.Run("Remember", func(t *testing.T) {
-		callCount := 0
-		callback := func() interface{} {
-			callCount++
-			return "computed"
-		}
-
-		// First call should execute callback
-		val, err := store.Remember("remember", 1*time.Hour, callback)
-		if err != nil {
-			t.Fatalf("Remember failed: %v", err)
-		}
-		if val != "computed" {
-			t.Fatalf("Expected computed, got %v", val)
-		}
-		if callCount != 1 {
-			t.Fatalf("Expected callback to be called once, called %d times", callCount)
-		}
-
-		// Second call should use cache
-		val, err = store.Remember("remember", 1*time.Hour, callback)
-		if err != nil {
-			t.Fatalf("Remember failed: %v", err)
-		}
-		if val != "computed" {
-			t.Fatalf("Expected computed, got %v", val)
-		}
-		if callCount != 1 {
-			t.Fatalf("Expected callback to be called once, called %d times", callCount)
-		}
-	})
-
-	t.Run("RememberForever", func(t *testing.T) {
-		callCount := 0
-		callback := func() interface{} {
-			callCount++
-			return "permanent"
-		}
-
-		val, err := store.RememberForever("remember-forever", callback)
-		if err != nil {
-			t.Fatalf("RememberForever failed: %v", err)
-		}
-		if val != "permanent" {
-			t.Fatalf("Expected permanent, got %v", val)
-		}
-
-		// Second call should use cache
-		val2, err2 := store.RememberForever("remember-forever", callback)
-		if err2 != nil {
-			t.Fatalf("Second RememberForever failed: %v", err2)
-		}
-		if val2 != "permanent" {
-			t.Fatalf("Expected cached permanent, got %v", val2)
-		}
-		if callCount != 1 {
-			t.Fatalf("Callback should only be called once")
-		}
-	})
-
-	t.Run("Many", func(t *testing.T) {
-		store.Put("multi1", "value1", 1*time.Hour)
-		store.Put("multi2", "value2", 1*time.Hour)
-		store.Put("multi3", "value3", 1*time.Hour)
-
-		values := store.Many([]string{"multi1", "multi2", "multi4"})
-
-		if len(values) != 2 {
-			t.Fatalf("Expected 2 values, got %d", len(values))
-		}
-		if values["multi1"] != "value1" {
-			t.Fatalf("Expected value1 for multi1")
-		}
-		if values["multi2"] != "value2" {
-			t.Fatalf("Expected value2 for multi2")
-		}
-		if _, exists := values["multi4"]; exists {
-			t.Fatal("multi4 should not exist")
-		}
-	})
-
-	t.Run("PutMany", func(t *testing.T) {
-		items := map[string]interface{}{
-			"batch1": "value1",
-			"batch2": "value2",
-			"batch3": "value3",
-		}
-
-		err := store.PutMany(items, 1*time.Hour)
-		if err != nil {
-			t.Fatalf("PutMany failed: %v", err)
-		}
-
-		for key, expectedValue := range items {
-			val, found := store.Get(key)
-			if !found {
-				t.Fatalf("Key %s not found", key)
-			}
-			if val != expectedValue {
-				t.Fatalf("Expected %v for %s, got %v", expectedValue, key, val)
-			}
-		}
-	})
-
-	t.Run("Has", func(t *testing.T) {
-		store.Put("exists", "value", 1*time.Hour)
-
-		if !store.Has("exists") {
-			t.Fatal("Key should exist")
-		}
-		if store.Has("not-exists") {
-			t.Fatal("Key should not exist")
-		}
-	})
-
-	t.Run("Flush", func(t *testing.T) {
-		store.Put("flush1", "value1", 1*time.Hour)
-		store.Put("flush2", "value2", 1*time.Hour)
-
-		err := store.Flush()
-		if err != nil {
-			t.Fatalf("Flush failed: %v", err)
-		}
-
-		if store.Has("flush1") || store.Has("flush2") {
-			t.Fatal("All keys should be flushed")
-		}
-	})
-
-	t.Run("Prefix", func(t *testing.T) {
-		if store.GetPrefix() != "test" {
-			t.Fatalf("Expected prefix 'test', got '%s'", store.GetPrefix())
-		}
-	})
-
-	t.Run("Concurrent", func(t *testing.T) {
-		var wg sync.WaitGroup
-		iterations := 100
-
-		// Concurrent writes
-		for i := 0; i < iterations; i++ {
-			wg.Add(1)
-			go func(n int) {
-				defer wg.Done()
-				key := fmt.Sprintf("concurrent%d", n)
-				store.Put(key, n, 1*time.Hour)
-			}(i)
-		}
-
-		// Concurrent reads
-		for i := 0; i < iterations; i++ {
-			wg.Add(1)
-			go func(n int) {
-				defer wg.Done()
-				key := fmt.Sprintf("concurrent%d", n)
-				store.Get(key)
-			}(i)
-		}
-
-		// Concurrent increments
-		for i := 0; i < iterations; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				store.Increment("concurrent-counter", 1)
-			}()
-		}
-
-		wg.Wait()
-
-		// Verify counter
-		val, _ := store.Get("concurrent-counter")
-		if val != int64(iterations) {
-			t.Fatalf("Expected counter to be %d, got %v", iterations, val)
-		}
-	})
+// TestDefaultConfig checks the documented defaults.
+func TestDefaultConfig(t *testing.T) {
+	want := Config{Prefix: "cache", TTL: time.Hour, MaxBytes: 64 << 20}
+	if got := DefaultConfig(); got != want {
+		t.Errorf("DefaultConfig = %+v, want %+v", got, want)
+	}
 }
 
-func TestFileStore(t *testing.T) {
-	store, err := drivers.NewFileStore("test", "testdata/cache")
+// with returns the default config on the memory driver, changed by edit.
+func with(edit func(*Config)) Config {
+	cfg := DefaultConfig()
+	cfg.Driver = "memory"
+	edit(&cfg)
+
+	return cfg
+}
+
+// testDriver is a Driver named name whose Open returns store and err.
+type testDriver struct {
+	name  string
+	store Store
+	err   error
+	// opened counts the calls of Open.
+	opened int
+	// ctx is the context Open got.
+	ctx context.Context
+}
+
+func (d *testDriver) Name() string { return d.name }
+
+func (d *testDriver) Open(ctx context.Context, _ Config) (Store, error) {
+	d.opened++
+	d.ctx = ctx
+
+	return d.store, d.err
+}
+
+// TestNew checks that New opens the driver Config.Driver names and passes
+// the cache settings on.
+func TestNew(t *testing.T) {
+	want := &testDriver{name: "test-new", store: newFake()}
+	Register(want)
+	c, err := New(t.Context(), with(func(c *Config) { c.Driver = "test-new" }))
 	if err != nil {
-		t.Fatalf("Failed to create file store: %v", err)
-	}
-	store.Start()
-	defer func() { _ = store.Shutdown(context.Background()) }()
-	defer os.RemoveAll("testdata")
-
-	t.Run("BasicOperations", func(t *testing.T) {
-		// Put and Get
-		err := store.Put("file-key", "file-value", 1*time.Hour)
-		if err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-
-		val, found := store.Get("file-key")
-		if !found {
-			t.Fatal("Key not found")
-		}
-		if val != "file-value" {
-			t.Fatalf("Expected file-value, got %v", val)
-		}
-
-		// Forever
-		err = store.Forever("permanent-file", "forever")
-		if err != nil {
-			t.Fatalf("Forever failed: %v", err)
-		}
-
-		// Forget
-		err = store.Forget("file-key")
-		if err != nil {
-			t.Fatalf("Forget failed: %v", err)
-		}
-
-		if store.Has("file-key") {
-			t.Fatal("Key should be forgotten")
-		}
-	})
-
-	t.Run("NumericOperations", func(t *testing.T) {
-		val, err := store.Increment("file-counter", 5)
-		if err != nil {
-			t.Fatalf("Increment failed: %v", err)
-		}
-		if val != 5 {
-			t.Fatalf("Expected 5, got %d", val)
-		}
-
-		val, err = store.Decrement("file-counter", 2)
-		if err != nil {
-			t.Fatalf("Decrement failed: %v", err)
-		}
-		if val != 3 {
-			t.Fatalf("Expected 3, got %d", val)
-		}
-	})
-
-	t.Run("ComplexTypes", func(t *testing.T) {
-		// Store complex type
-		data := map[string]interface{}{
-			"name":  "John",
-			"age":   30,
-			"email": "john@example.com",
-		}
-
-		err := store.Put("user", data, 1*time.Hour)
-		if err != nil {
-			t.Fatalf("Put complex type failed: %v", err)
-		}
-
-		val, found := store.Get("user")
-		if !found {
-			t.Fatal("Complex type not found")
-		}
-
-		userMap, ok := val.(map[string]interface{})
-		if !ok {
-			t.Fatal("Failed to cast to map")
-		}
-		if userMap["name"] != "John" {
-			t.Fatalf("Expected John, got %v", userMap["name"])
-		}
-	})
-}
-
-func TestManager(t *testing.T) {
-	config := &cache.Config{
-		Default: "memory",
-		Prefix:  "test",
-		Stores: map[string]cache.StoreConfig{
-			"memory": {
-				Driver: cache.DriverMemory,
-			},
-			"file": {
-				Driver: cache.DriverFile,
-				Path:   "testdata/manager",
-			},
-		},
+		t.Fatal(err)
 	}
 
-	manager := cache.NewManager(config)
-	defer func() { _ = manager.Shutdown(context.Background()) }()
-	defer os.RemoveAll("testdata")
+	// The driver opens with New's context.
+	if want.ctx != t.Context() {
+		t.Errorf("Open got ctx %v, want New's", want.ctx)
+	}
 
-	t.Run("DefaultStore", func(t *testing.T) {
-		err := manager.Put("key", "value", 1*time.Hour)
-		if err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
+	if c.store != want.store || c.prefix != "cache:" || c.ttl != time.Hour || want.opened != 1 {
+		t.Errorf("New opened %v with prefix %q, ttl %s; opened %d", c.store, c.prefix, c.ttl, want.opened)
+	}
 
-		val, found := manager.Get("key")
-		if !found {
-			t.Fatal("Key not found in default store")
-		}
-		if val != "value" {
-			t.Fatalf("Expected value, got %v", val)
-		}
-	})
-
-	t.Run("NamedStores", func(t *testing.T) {
-		memStore, err := manager.Store("memory")
-		if err != nil {
-			t.Fatalf("Failed to get memory store: %v", err)
-		}
-
-		fileStore, err := manager.Store("file")
-		if err != nil {
-			t.Fatalf("Failed to get file store: %v", err)
-		}
-
-		// Put in different stores
-		memStore.Put("mem-key", "mem-value", 1*time.Hour)
-		fileStore.Put("file-key", "file-value", 1*time.Hour)
-
-		// Verify isolation
-		if memStore.Has("file-key") {
-			t.Fatal("Memory store should not have file-key")
-		}
-		if fileStore.Has("mem-key") {
-			t.Fatal("File store should not have mem-key")
-		}
-	})
-
-	t.Run("InvalidStore", func(t *testing.T) {
-		_, err := manager.Store("invalid")
-		if err == nil {
-			t.Fatal("Should return error for invalid store")
-		}
-	})
+	if err := c.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
 }
 
-// TestStoreConfigValidate_AcceptsThirdPartyDrivers pins the contract that
-// StoreConfig.Validate does NOT reject driver names outside the built-in
-// set. The previous allowlist meant a user who called
-// cache.Drivers().Register("dragonfly", ...) hit a validation error before
-// resolution, killing the registry's extensibility. Validate now only
-// requires a non-empty driver name.
-func TestStoreConfigValidate_AcceptsThirdPartyDrivers(t *testing.T) {
-	cases := []struct {
-		name    string
-		cfg     cache.StoreConfig
-		wantErr bool
+// TestNewRefuses checks each config New and NewStore refuse, and that New
+// opens no driver for a bad config.
+func TestNewRefuses(t *testing.T) {
+	d := &testDriver{name: "test-refuses", store: newFake()}
+	Register(d)
+	for _, tc := range []struct {
+		cfg  Config
+		want string
 	}{
-		{"empty driver rejected", cache.StoreConfig{}, true},
-		{"third-party driver accepted", cache.StoreConfig{Driver: "dragonfly"}, false},
-		{"redis with no host accepted at validate (factory enforces)", cache.StoreConfig{Driver: cache.DriverRedis}, false},
-		{"memory accepted", cache.StoreConfig{Driver: cache.DriverMemory}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tc.cfg.Validate()
-			if (err != nil) != tc.wantErr {
-				t.Errorf("Validate() error = %v, wantErr = %v", err, tc.wantErr)
-			}
-		})
-	}
-}
+		{with(func(c *Config) { c.Driver = "" }), `cache: driver "" must be set`},
+		{with(func(c *Config) { c.TTL = 0 }), "cache: TTL=0s must be above zero"},
+		{with(func(c *Config) { c.TTL, c.Prefix = 0, "a:b" }), "cache: Prefix=\"a:b\" is not a name: holds a colon\ncache: TTL=0s must be above zero"},
+		{with(func(c *Config) { c.TTL = -1 }), "cache: TTL=-1ns must be above zero"},
+		{with(func(c *Config) { c.Prefix = "" }), `cache: Prefix="" is not a name: empty or over 250 bytes`},
+		{with(func(c *Config) { c.Prefix = "a:b" }), `cache: Prefix="a:b" is not a name: holds a colon`},
+		{with(func(c *Config) { c.Prefix = "a\nb" }), `cache: Prefix="a\nb" is not a name: holds a control byte`},
+	} {
+		if tc.cfg.Driver != "" {
+			tc.cfg.Driver = d.name
+		}
 
-// TestManager_ResolvesThirdPartyDriver verifies that a driver registered
-// via Drivers().Register can be resolved end-to-end, including the
-// per-store config validation step that previously rejected unknown
-// driver names.
-func TestManager_ResolvesThirdPartyDriver(t *testing.T) {
-	const name = "test-third-party"
-	prev := cache.Drivers().Override(name, func(_ context.Context, cfg cache.StoreConfig) (cache.Store, error) {
-		// Reuse the in-memory store so the test does not need a real backend.
-		return drivers.NewMemoryStore(cfg.Prefix), nil
-	})
-	t.Cleanup(func() { cache.Drivers().Override(name, prev) })
-
-	manager := cache.NewManager(&cache.Config{
-		Default: "third",
-		Stores: map[string]cache.StoreConfig{
-			"third": {Driver: name},
-		},
-	})
-	defer func() { _ = manager.Shutdown(context.Background()) }()
-
-	if err := manager.Put("k", "v", time.Hour); err != nil {
-		t.Fatalf("Put on third-party-driver-backed store: %v", err)
+		_, err := New(t.Context(), tc.cfg)
+		if _, ok := errors.AsType[*config.SettingError](err); !ok || err.Error() != tc.want {
+			t.Errorf("New(%v) = %v, want the SettingError %s", tc.cfg, err, tc.want)
+		}
 	}
-	if v, ok := manager.Get("k"); !ok || v != "v" {
-		t.Fatalf("Get returned (%v, %v); want (v, true)", v, ok)
+
+	if d.opened != 0 {
+		t.Errorf("New opened the driver %d times for a bad config", d.opened)
+	}
+
+	if _, err := NewStore(with(func(c *Config) { c.TTL = 0 }), newFake()); err == nil || err.Error() != "cache: TTL=0s must be above zero" {
+		t.Errorf("NewStore with TTL 0 = %v", err)
+	}
+
+	if _, err := NewStore(DefaultConfig(), nil); err == nil || err.Error() != "cache: Store is nil" {
+		t.Errorf("NewStore with a nil Store = %v", err)
 	}
 }
 
-// TestManager_StoreWithContext_RespectsCallerDeadline verifies that the
-// caller's ctx is threaded into the driver factory the first time a
-// store is materialised. We use a custom driver factory that observes
-// the ctx to confirm it is NOT context.Background.
-func TestManager_StoreWithContext_RespectsCallerDeadline(t *testing.T) {
-	const name = "test-ctx-observer"
-	type ctxKey struct{}
-	wantKey := ctxKey{}
-
-	var observed context.Context
-	prev := cache.Drivers().Override(name, func(ctx context.Context, cfg cache.StoreConfig) (cache.Store, error) {
-		observed = ctx
-		return drivers.NewMemoryStore(cfg.Prefix), nil
-	})
-	t.Cleanup(func() { cache.Drivers().Override(name, prev) })
-
-	manager := cache.NewManager(&cache.Config{
-		Default: "obs",
-		Stores: map[string]cache.StoreConfig{
-			"obs": {Driver: name},
-		},
-	})
-	defer func() { _ = manager.Shutdown(context.Background()) }()
-
-	ctx := context.WithValue(context.Background(), wantKey, "yes")
-	if _, err := manager.StoreWithContext(ctx, "obs"); err != nil {
-		t.Fatalf("StoreWithContext error = %v", err)
+// TestNewDriver checks New without the named driver, and with a driver
+// that fails or opens no store.
+func TestNewDriver(t *testing.T) {
+	named := func(name string) Config { return with(func(c *Config) { c.Driver = name }) }
+	if _, err := New(t.Context(), named("test-missing")); !errors.Is(err, ErrNoDriver) || err.Error() != "cache: no driver test-missing: "+testkit.NoDriver("cache") {
+		t.Errorf("New without the driver = %v, want ErrNoDriver", err)
 	}
-	if observed == nil {
-		t.Fatal("factory did not observe a ctx")
+
+	// A driver's setting error stands as it is.
+	setting := config.Invalid("cache", "URL", config.Secret("x"), "is bad")
+	Register(&testDriver{name: "test-setting", err: setting})
+	if _, err := New(t.Context(), named("test-setting")); err != setting {
+		t.Errorf("New with a driver's setting error = %v, want it as it is", err)
 	}
-	if got, _ := observed.Value(wantKey).(string); got != "yes" {
-		t.Errorf("factory ctx value = %q; want caller ctx threaded through", got)
+
+	// Any other error names the driver.
+	boom := errors.New("boom")
+	Register(&testDriver{name: "test-boom", err: boom})
+	if _, err := New(t.Context(), named("test-boom")); !errors.Is(err, boom) || err.Error() != "cache: driver test-boom: boom" {
+		t.Errorf("New with a failing driver = %v", err)
+	}
+
+	Register(&testDriver{name: "test-nostore"})
+	if _, err := New(t.Context(), named("test-nostore")); err == nil || err.Error() != "cache: Store is nil" {
+		t.Errorf("New with a driver that opens no store = %v", err)
 	}
 }
 
-func newTestManager() *cache.Manager {
-	return cache.NewManager(&cache.Config{
-		Default: "memory",
-		Prefix:  "",
-		Stores: map[string]cache.StoreConfig{
-			"memory": {Driver: cache.DriverMemory},
-		},
-	})
-}
-
-func TestManagerConvenienceMethods(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	t.Run("PutGetHasForget", func(t *testing.T) {
-		err := m.Put("global-key", "global-value", 1*time.Hour)
-		if err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-
-		val, found := m.Get("global-key")
-		if !found {
-			t.Fatal("Key not found")
-		}
-		if val != "global-value" {
-			t.Fatalf("Expected global-value, got %v", val)
-		}
-
-		if !m.Has("global-key") {
-			t.Fatal("Has failed")
-		}
-
-		m.Forget("global-key")
-		if m.Has("global-key") {
-			t.Fatal("Forget failed")
-		}
-	})
-
-	t.Run("Remember", func(t *testing.T) {
-		callCount := 0
-		val, err := m.Remember("global-remember", 1*time.Hour, func() interface{} {
-			callCount++
-			return "remembered"
-		})
-
-		if err != nil {
-			t.Fatalf("Remember failed: %v", err)
-		}
-		if val != "remembered" {
-			t.Fatalf("Expected remembered, got %v", val)
-		}
-
-		// Second call should use cache
-		m.Remember("global-remember", 1*time.Hour, func() interface{} {
-			callCount++
-			return "remembered"
-		})
-
-		if callCount != 1 {
-			t.Fatal("Callback should only be called once")
-		}
-	})
-}
-
-func TestManagerGetString(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	m.Put("test_str", "hello", 1*time.Hour)
-
-	str, found := m.GetString("test_str")
-	if !found || str != "hello" {
-		t.Error("GetString failed")
+// TestConfigPrintsNoURL checks that no way of printing or logging a Config
+// shows the URL.
+func TestConfigPrintsNoURL(t *testing.T) {
+	cfg := Config{Driver: "redis", URL: "rediss://app:hunter2@cache.example:6379", Prefix: "shop", TTL: time.Minute, MaxBytes: 1}
+	var out []string
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+		out = append(out, fmt.Sprintf(verb, cfg), fmt.Sprintf(verb, &cfg))
 	}
-}
 
-func TestManagerForever(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	err := m.Forever("forever_key", "forever_value")
+	j, err := jsonwire.Marshal(cfg)
 	if err != nil {
-		t.Fatalf("Forever failed: %v", err)
+		t.Fatal(err)
 	}
 
-	val, found := m.Get("forever_key")
-	if !found || val != "forever_value" {
-		t.Error("Forever value not stored")
+	var logs bytes.Buffer
+	slog.New(slog.NewTextHandler(&logs, nil)).Info("boot", "cache", cfg)
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("boot", "cache", cfg)
+	out = append(out, string(j), logs.String())
+	for _, s := range out {
+		if strings.Contains(s, "hunter2") || strings.Contains(s, "cache.example") {
+			t.Errorf("printed the URL: %s", s)
+		}
+	}
+
+	if want := "{Driver:redis URL:[secret] Prefix:shop TTL:1m0s MaxBytes:1}"; out[2] != want {
+		t.Errorf("%%+v = %s, want %s", out[2], want)
 	}
 }
 
-func TestManagerFlush(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	m.Put("key1", "val1", 1*time.Hour)
-	m.Put("key2", "val2", 1*time.Hour)
-
-	err := m.Flush()
+// TestCloseStore checks that Close closes a store New opened that is an
+// io.Closer, and leaves a store given to NewStore and one with no Close
+// alone.
+func TestCloseStore(t *testing.T) {
+	cl := &closer{fakeStore: newFake(), err: errors.New("closed")}
+	Register(&testDriver{name: "test-closer", store: cl})
+	cfg := with(func(c *Config) { c.Driver = "test-closer" })
+	c, err := New(t.Context(), cfg)
 	if err != nil {
-		t.Fatalf("Flush failed: %v", err)
+		t.Fatal(err)
 	}
 
-	_, found := m.Get("key1")
-	if found {
-		t.Error("Key should be flushed")
+	if err := c.Close(); err != cl.err || cl.closes != 1 {
+		t.Errorf("Close = %v after %d closes, want the store's error after 1", err, cl.closes)
 	}
-}
 
-func TestManagerIncrement(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
+	// The app closes a store it gave NewStore.
+	given := &closer{fakeStore: newFake(), err: errors.New("closed")}
+	g, _ := NewStore(DefaultConfig(), given)
+	if err := g.Close(); err != nil || given.closes != 0 {
+		t.Errorf("Close of a NewStore store = %v after %d closes, want nil after 0", err, given.closes)
+	}
 
-	m.Put("counter", 10, 1*time.Hour)
-
-	newVal, err := m.Increment("counter", 5)
+	Register(&testDriver{name: "test-plain", store: newFake()})
+	m, err := New(t.Context(), with(func(c *Config) { c.Driver = "test-plain" }))
 	if err != nil {
-		t.Fatalf("Increment failed: %v", err)
+		t.Fatal(err)
 	}
-	if newVal != 15 {
-		t.Errorf("Expected 15, got %d", newVal)
-	}
-}
 
-func TestManagerDecrement(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	m.Put("counter", 20, 1*time.Hour)
-
-	newVal, err := m.Decrement("counter", 5)
-	if err != nil {
-		t.Fatalf("Decrement failed: %v", err)
-	}
-	if newVal != 15 {
-		t.Errorf("Expected 15, got %d", newVal)
+	if err := m.Close(); err != nil {
+		t.Errorf("Close of a store with no Close = %v", err)
 	}
 }
 
-func TestManagerRememberForever(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	val, err := m.RememberForever("remember_forever_key", func() interface{} {
-		return "computed_value"
-	})
-	if err != nil {
-		t.Fatalf("RememberForever failed: %v", err)
-	}
-	if val != "computed_value" {
-		t.Error("RememberForever returned wrong value")
-	}
-
-	// Should return cached value
-	val2, _ := m.Get("remember_forever_key")
-	if val2 != "computed_value" {
-		t.Error("RememberForever didn't cache value")
-	}
-}
-
-func TestManagerMany(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	m.Put("key1", "val1", 1*time.Hour)
-	m.Put("key2", "val2", 1*time.Hour)
-
-	values := m.Many([]string{"key1", "key2"})
-	if len(values) < 2 {
-		t.Errorf("Expected at least 2 values, got %d", len(values))
-	}
-	if values["key1"] != "val1" {
-		t.Error("key1 value incorrect")
-	}
-	if values["key2"] != "val2" {
-		t.Error("key2 value incorrect")
-	}
-}
-
-func TestManagerPutMany(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	values := map[string]interface{}{
-		"k1": "v1",
-		"k2": "v2",
-	}
-	err := m.PutMany(values, 1*time.Hour)
-	if err != nil {
-		t.Fatalf("PutMany failed: %v", err)
-	}
-
-	val, found := m.Get("k1")
-	if !found || val != "v1" {
-		t.Error("PutMany didn't store k1")
-	}
-}
-
-func TestManagerGetStore(t *testing.T) {
-	m := newTestManager()
-	defer func() { _ = m.Shutdown(context.Background()) }()
-
-	store, err := m.Store("memory")
-	if err != nil {
-		t.Fatalf("Store failed: %v", err)
-	}
-	if store == nil {
-		t.Error("Store returned nil")
-	}
-}
-
-// shutdownErrStore wraps *drivers.MemoryStore so it satisfies cache.Store
-// (and contract.ShutdownAware) but returns a configurable error from
-// Shutdown. The embedded MemoryStore.Shutdown is shadowed by the explicit
-// method below.
-type shutdownErrStore struct {
-	*drivers.MemoryStore
+// closer is a fake store with a Close method that counts its calls.
+type closer struct {
+	*fakeStore
 	err    error
-	called atomic.Bool
+	closes int
 }
 
-func (s *shutdownErrStore) Shutdown(ctx context.Context) error {
-	s.called.Store(true)
-	// Still let the underlying store release its goroutine so the test
-	// process exits cleanly under -race.
-	_ = s.MemoryStore.Shutdown(ctx)
-	return s.err
+func (c *closer) Close() error {
+	c.closes++
+
+	return c.err
 }
 
-// TestManager_Shutdown_ReturnsStoreErrors pins the contract that
-// Manager.Shutdown surfaces per-store Shutdown failures via errors.Join
-// instead of silently swallowing them, while still attempting Shutdown on
-// every store and clearing the internal store map.
-func TestManager_Shutdown_ReturnsStoreErrors(t *testing.T) {
-	errBoom := errors.New("boom")
-	errKaboom := errors.New("kaboom")
+// flaky is a store whose calls fail, or whose first Get misses, on demand.
+type flaky struct {
+	*fakeStore
+	// getErr, setErr and incrErr fail Get, Set and Incr.
+	getErr, setErr, incrErr error
+	// missFirst makes the first Get miss.
+	missFirst bool
+}
 
-	const failName = "fail-driver"
-	const failName2 = "fail-driver-2"
-	const okName = "ok-driver"
+func (f *flaky) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if f.getErr != nil {
+		return nil, false, f.getErr
+	}
 
-	var failStore, failStore2, okStore *shutdownErrStore
+	if f.missFirst {
+		f.missFirst = false
 
-	prevFail := cache.Drivers().Override(failName, func(_ context.Context, cfg cache.StoreConfig) (cache.Store, error) {
-		failStore = &shutdownErrStore{MemoryStore: drivers.NewMemoryStore(cfg.Prefix), err: errBoom}
-		return failStore, nil
+		return nil, false, nil
+	}
+
+	return f.fakeStore.Get(ctx, key)
+}
+
+func (f *flaky) Set(ctx context.Context, key string, v []byte, ttl time.Duration) error {
+	if f.setErr != nil {
+		return f.setErr
+	}
+
+	return f.fakeStore.Set(ctx, key, v, ttl)
+}
+
+func (f *flaky) Incr(ctx context.Context, key string, window time.Duration) (int64, error) {
+	if f.incrErr != nil {
+		return 0, f.incrErr
+	}
+
+	return f.fakeStore.Incr(ctx, key, window)
+}
+
+// space returns space s of a cache over store.
+func space(t *testing.T, store Store) *Space {
+	t.Helper()
+	c, err := NewStore(DefaultConfig(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c.Space("s")
+}
+
+// TestRemember checks Remember's single-caller paths.
+func TestRemember(t *testing.T) {
+	ctx := t.Context()
+	boom := errors.New("boom")
+	calls := 0
+	fn := func(v int64, err error) func(context.Context) (int64, error) {
+		return func(context.Context) (int64, error) {
+			calls++
+
+			return v, err
+		}
+	}
+
+	// A miss computes and stores; a hit does not compute.
+	s := space(t, newFake())
+	for range 2 {
+		if v, err := Remember(ctx, s, "n", 0, Int64, fn(7, nil)); v != 7 || err != nil {
+			t.Fatalf("Remember = %d, %v", v, err)
+		}
+	}
+
+	if calls != 1 {
+		t.Errorf("calls = %d, want 1", calls)
+	}
+
+	// A stored value that does not decode is a miss.
+	if err := s.Set(ctx, "n", []byte("not a number"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if v, err := Remember(ctx, s, "n", 0, Int64, fn(8, nil)); v != 8 || err != nil || calls != 2 {
+		t.Errorf("Remember over a bad value = %d, %v, calls %d", v, err, calls)
+	}
+
+	// fn's error is returned and nothing is stored.
+	if _, err := Remember(ctx, s, "e", 0, Int64, fn(0, boom)); err != boom {
+		t.Errorf("Remember with a failing fn = %v", err)
+	}
+
+	if _, ok, _ := s.Get(ctx, "e"); ok {
+		t.Error("a failed fn stored a value")
+	}
+
+	// An encoding error, a value over MaxValue and a negative ttl.
+	bad := Codec[int64]{Encode: func(int64) ([]byte, error) { return nil, boom }, Decode: Int64.Decode}
+	if _, err := Remember(ctx, s, "x", 0, bad, fn(1, nil)); err != boom {
+		t.Errorf("Remember with a failing Encode = %v", err)
+	}
+
+	huge := Codec[int64]{Encode: func(int64) ([]byte, error) { return make([]byte, MaxValue+1), nil }, Decode: Int64.Decode}
+	if _, err := Remember(ctx, s, "x", 0, huge, fn(1, nil)); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Remember of a huge value = %v", err)
+	}
+
+	if _, err := Remember(ctx, s, "x", -1, Int64, fn(1, nil)); !errors.Is(err, ErrTTL) {
+		t.Errorf("Remember with a negative ttl = %v", err)
+	}
+}
+
+// TestRememberStore checks Remember when the store fails, and when the value
+// appears between the first look and the second.
+func TestRememberStore(t *testing.T) {
+	ctx := t.Context()
+	boom := errors.New("boom")
+	never := func(context.Context) (string, error) { return "", errors.New("fn ran") }
+	if _, err := Remember(ctx, space(t, &flaky{fakeStore: newFake(), getErr: boom}), "k", 0, String, never); err != boom {
+		t.Errorf("Remember with a failing Get = %v", err)
+	}
+
+	f := &flaky{fakeStore: newFake(), setErr: boom}
+	if _, err := Remember(ctx, space(t, f), "k", 0, String, func(context.Context) (string, error) { return "v", nil }); err != boom {
+		t.Errorf("Remember with a failing Set = %v", err)
+	}
+
+	// The second look finds the value, so fn does not run.
+	f = &flaky{fakeStore: newFake(), missFirst: true}
+	s := space(t, f)
+	if err := s.Set(ctx, "k", []byte("stored"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if v, err := Remember(ctx, s, "k", 0, String, never); v != "stored" || err != nil {
+		t.Errorf("Remember = %q, %v, want stored", v, err)
+	}
+}
+
+// TestStampede checks that many goroutines on many missing keys run fn once
+// per key, and each gets its own key's value.
+func TestStampede(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := space(t, newFake())
+		const keys, callers = 20, 50
+		runs := make([]atomic.Int64, keys)
+		var bad atomic.Int64
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for k := range keys {
+			key := strconv.Itoa(k)
+			for range callers {
+				wg.Go(func() {
+					<-start
+					v, err := Remember(t.Context(), s, key, time.Minute, String, func(context.Context) (string, error) {
+						runs[k].Add(1)
+						time.Sleep(10 * time.Millisecond)
+
+						return "v" + key, nil
+					})
+
+					if err != nil || v != "v"+key {
+						bad.Add(1)
+					}
+				})
+			}
+		}
+
+		close(start)
+		wg.Wait()
+		for k := range runs {
+			if n := runs[k].Load(); n != 1 {
+				t.Errorf("key %d: fn ran %d times, want 1", k, n)
+			}
+		}
+
+		if bad.Load() != 0 {
+			t.Errorf("%d callers got a wrong value or an error", bad.Load())
+		}
 	})
-	t.Cleanup(func() { cache.Drivers().Override(failName, prevFail) })
+}
 
-	prevFail2 := cache.Drivers().Override(failName2, func(_ context.Context, cfg cache.StoreConfig) (cache.Store, error) {
-		failStore2 = &shutdownErrStore{MemoryStore: drivers.NewMemoryStore(cfg.Prefix), err: errKaboom}
-		return failStore2, nil
+// TestInt64Quiet checks that Int64's error does not quote the bytes.
+func TestInt64Quiet(t *testing.T) {
+	if _, err := Int64.Decode([]byte("secret-token")); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("Decode error = %v, want one without the bytes", err)
+	}
+
+	if n, err := Int64.Decode([]byte("-42")); n != -42 || err != nil {
+		t.Errorf("Decode = %d, %v", n, err)
+	}
+}
+
+// TestRememberOwnBytes checks that callers sharing one run of fn each get
+// their own bytes, even through a codec that keeps its input.
+func TestRememberOwnBytes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		raw := Codec[[]byte]{
+			Encode: func(v []byte) ([]byte, error) { return v, nil },
+			Decode: func(b []byte) ([]byte, error) { return b, nil },
+		}
+
+		s := space(t, newFake())
+		const n = 20
+		got := make([][]byte, n)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range got {
+			wg.Go(func() {
+				<-start
+				got[i], _ = Remember(t.Context(), s, "k", 0, raw, func(context.Context) ([]byte, error) {
+					time.Sleep(20 * time.Millisecond)
+
+					return []byte("value"), nil
+				})
+
+				got[i][0] = byte('A' + i)
+			})
+		}
+
+		close(start)
+		wg.Wait()
+		for i := range got {
+			if string(got[i][1:]) != "alue" || got[i][0] != byte('A'+i) {
+				t.Errorf("caller %d got %q: bytes are shared", i, got[i])
+			}
+		}
 	})
-	t.Cleanup(func() { cache.Drivers().Override(failName2, prevFail2) })
+}
 
-	prevOK := cache.Drivers().Override(okName, func(_ context.Context, cfg cache.StoreConfig) (cache.Store, error) {
-		okStore = &shutdownErrStore{MemoryStore: drivers.NewMemoryStore(cfg.Prefix), err: nil}
-		return okStore, nil
-	})
-	t.Cleanup(func() { cache.Drivers().Override(okName, prevOK) })
+// TestCountRefusesOnError checks that every Count error comes with a count
+// that refuses, so a caller that drops the error still says no.
+func TestCountRefusesOnError(t *testing.T) {
+	ctx := t.Context()
 
-	m := cache.NewManager(&cache.Config{
-		Default: "fail",
-		Stores: map[string]cache.StoreConfig{
-			"fail":  {Driver: failName},
-			"fail2": {Driver: failName2},
-			"ok":    {Driver: okName},
-		},
-	})
-
-	// Materialise all three stores so they end up in the manager's map.
-	if _, err := m.Store("fail"); err != nil {
-		t.Fatalf("Store(fail) error = %v", err)
-	}
-	if _, err := m.Store("fail2"); err != nil {
-		t.Fatalf("Store(fail2) error = %v", err)
-	}
-	if _, err := m.Store("ok"); err != nil {
-		t.Fatalf("Store(ok) error = %v", err)
+	// s counts; full refuses every count, as a full store does.
+	s, full := space(t, newFake()), space(t, &flaky{fakeStore: newFake(), incrErr: ErrCountsFull})
+	if n, err := s.Count(ctx, "k1", time.Hour); n != 1 || err != nil {
+		t.Fatalf("first Count = %d, %v", n, err)
 	}
 
-	err := m.Shutdown(context.Background())
-	if err == nil {
-		t.Fatal("Manager.Shutdown returned nil; want joined error from failing stores")
-	}
-	if !errors.Is(err, errBoom) {
-		t.Errorf("Manager.Shutdown error does not wrap errBoom: %v", err)
-	}
-	if !errors.Is(err, errKaboom) {
-		t.Errorf("Manager.Shutdown error does not wrap errKaboom: %v", err)
+	for _, tc := range []struct {
+		name string
+		call func() (int64, error)
+	}{
+		{"bad key", func() (int64, error) { return s.Count(ctx, "", time.Hour) }},
+		{"bad window", func() (int64, error) { return s.Count(ctx, "k", 0) }},
+		{"budget full", func() (int64, error) { return full.Count(ctx, "other", time.Hour) }},
+	} {
+		n, err := tc.call()
+		if err == nil || n != 1<<30 {
+			t.Errorf("%s: Count = %d, %v, want 1<<30 and an error", tc.name, n, err)
+		}
+
+		// A caller that drops the error still refuses, after n+1, and after
+		// int(n) and int(n)+1 as a 32-bit platform computes them.
+		if n <= 5 || n+1 <= 5 || int32(n) <= 5 || int32(n)+1 <= 5 {
+			t.Errorf("%s: a dropped error allows the try", tc.name)
+		}
 	}
 
-	// Every store must have had its Shutdown invoked even though the
-	// first one (iteration-order-dependent) returned an error.
-	if !failStore.called.Load() {
-		t.Error("failStore.Shutdown was not called")
+	if _, err := full.Count(ctx, "other", time.Hour); !errors.Is(err, ErrCountsFull) {
+		t.Errorf("Count on a full budget = %v, want ErrCountsFull", err)
 	}
-	if !failStore2.called.Load() {
-		t.Error("failStore2.Shutdown was not called")
-	}
-	if !okStore.called.Load() {
-		t.Error("okStore.Shutdown was not called")
+}
+
+// TestSpaceChecks checks that every call refuses a bad key or space name,
+// Set refuses a value over MaxValue or a negative ttl, and Delete removes.
+func TestSpaceChecks(t *testing.T) {
+	ctx := t.Context()
+	c, err := NewStore(DefaultConfig(), newFake())
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// A second Shutdown with no intervening Store() returns the first
-	// run's retained result, not nil, and does not re-invoke any of the
-	// original children.
-	failStore.called.Store(false)
-	failStore2.called.Store(false)
-	okStore.called.Store(false)
-	if err2 := m.Shutdown(context.Background()); !errors.Is(err2, errBoom) || !errors.Is(err2, errKaboom) {
-		t.Errorf("second Manager.Shutdown returned %v; want the first run's retained result", err2)
-	}
-	if failStore.called.Load() || failStore2.called.Load() || okStore.called.Load() {
-		t.Error("second Shutdown re-invoked original children; map was not cleared")
+	// Write, delete, and delete again.
+	s := c.Space("s")
+	if err := s.Set(ctx, "a:b", []byte("v"), 0); err != nil {
+		t.Fatal(err)
 	}
 
-	// Map must be cleared regardless of errors: a subsequent Store()
-	// call must re-create the store via the factory, observable via a
-	// fresh pointer.
-	prevFailPtr := failStore
-	if _, err := m.Store("fail"); err != nil {
-		t.Fatalf("Store(fail) after Shutdown error = %v", err)
-	}
-	if failStore == prevFailPtr {
-		t.Error("manager did not clear its store map; factory was not re-invoked")
+	for range 2 {
+		if err := s.Delete(ctx, "a:b"); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
 	}
 
-	// Tidy up the freshly-created store so the process exits cleanly.
-	_ = m.Shutdown(context.Background())
+	if _, ok, _ := s.Get(ctx, "a:b"); ok {
+		t.Error("Get after Delete found it")
+	}
+
+	// A value over MaxValue and a negative ttl.
+	if err := s.Set(ctx, "big", make([]byte, MaxValue+1), 0); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Set over MaxValue = %v, want ErrTooLarge", err)
+	}
+
+	if err := s.Set(ctx, "neg", []byte("v"), -time.Second); !errors.Is(err, ErrTTL) || err.Error() != "cache: ttl below zero or window not above zero" {
+		t.Errorf("Set with a negative ttl = %v, want ErrTTL", err)
+	}
+
+	// Each bad key fails every call, in a good space and in a bad one.
+	never := func(context.Context) (string, error) { return "", errors.New("fn ran") }
+	for _, sp := range []*Space{s, c.Space("a:b"), c.Space(""), c.Space("a\x00")} {
+		for _, key := range []string{"", strings.Repeat("k", 251), "a\r\nFLUSHALL", "del\x7f"} {
+			if sp != s {
+				key = "k"
+			}
+
+			_, _, gerr := sp.Get(ctx, key)
+			serr := sp.Set(ctx, key, []byte("v"), 0)
+			derr := sp.Delete(ctx, key)
+			_, cerr := sp.Count(ctx, key, time.Minute)
+			_, rerr := Remember(ctx, sp, key, 0, String, never)
+			for _, err := range []error{gerr, serr, derr, cerr, rerr} {
+				if !errors.Is(err, ErrKey) {
+					t.Errorf("key %q: error %v, want ErrKey", key, err)
+				}
+			}
+		}
+	}
+}
+
+// TestProblemClasses checks the class and text of each error a client can
+// cause, so web answers 422, 413 or 503, not 500.
+func TestProblemClasses(t *testing.T) {
+	c, err := NewStore(DefaultConfig(), newFake())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := c.Space("s")
+	_, _, keyErr := s.Get(t.Context(), "")
+	tooLarge := s.Set(t.Context(), "k", make([]byte, MaxValue+1), 0)
+	for _, tc := range []struct {
+		err   error
+		want  error
+		class *problem.Class
+		text  string
+	}{
+		{keyErr, ErrKey, problem.Invalid, "cache: bad key: empty or over 250 bytes"},
+		{tooLarge, ErrTooLarge, problem.TooLarge, "cache: value too large"},
+		{ErrCountsFull, ErrCountsFull, problem.Unavailable, "cache: the count budget is full"},
+	} {
+		if !errors.Is(tc.err, tc.want) || !errors.Is(tc.err, tc.class) || tc.err.Error() != tc.text {
+			t.Errorf("error %v: want %v of class %v, text %q", tc.err, tc.want, tc.class, tc.text)
+		}
+	}
 }

@@ -1,298 +1,496 @@
+// Package storage keeps an app's files, such as uploads and generated PDFs,
+// on local disk, in S3 or in memory, behind one API.
+//
+//	import _ "go.vel.build/velocity/storage/local"
+//
+//	cfg := storage.DefaultConfig()
+//	cfg.Driver = "local"
+//	files, err := storage.New(ctx, cfg, keys)
+//	f, err := files.Upload(w, req, "avatar", "avatars")
+//	err = files.Serve(w, req, f.Key)
+//
+// Every key passes [CheckKey] before a [Store] sees it. Upload caps the file
+// at MaxSize, takes its type from its first 512 bytes, refuses a type outside
+// Types and names the file with a random key. Serve shows raster images
+// inline and sends every other type, SVG included, as a download. A link from
+// URL expires within [MaxTTL]; a bad, changed or expired link is
+// [ErrNotFound]. A sealed link opens with the one key its Signer holds, so a
+// new app key ends every sealed link.
+//
+// Each driver lives in its own package: storage/local, storage/memory and
+// storage/s3, a module of its own. Importing a driver's package registers
+// it, and Config.Driver picks one by name; there is no default driver.
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"maps"
-	"slices"
-	"sort"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"sync"
+	"time"
 
-	"github.com/velocitykode/velocity/contract"
-	"github.com/velocitykode/velocity/driverregistry"
-	"github.com/velocitykode/velocity/internal/errchain"
-	"github.com/velocitykode/velocity/internal/teardown"
+	"go.vel.build/velocity/config"
+	"go.vel.build/velocity/internal/registry"
+	"go.vel.build/velocity/problem"
+	"go.vel.build/velocity/storage/internal/ctxio"
+	"go.vel.build/velocity/storage/internal/disposition"
 )
 
-// drivers is the canonical Velocity driver registry for storage. Disk
-// drivers register themselves via Drivers().Register from an init().
-var drivers = driverregistry.New[Driver, DiskConfig]("storage")
+// Config is the storage settings.
+type Config struct {
+	// Driver names the driver New picks, such as local, s3 or memory.
+	Driver string
+	// Dir is the folder the local driver keeps files in.
+	Dir string
+	// Bucket is the S3 bucket the s3 driver uses.
+	Bucket string
+	// Region is the bucket's AWS Region.
+	Region string
+	// MaxSize is the largest file Upload accepts, in bytes.
+	MaxSize int64
+	// Types are the content types Upload accepts, as the bytes show them.
+	Types []string
+	// LinkPath is the route ServeLink answers for local and memory links.
+	LinkPath string
+}
 
-// Drivers returns the registry that storage drivers register themselves
-// into. Use this from a driver package's init() to install a factory:
-//
-//	func init() {
-//	    storage.Drivers().Register("local", func(_ context.Context, cfg storage.DiskConfig) (storage.Driver, error) {
-//	        return storage.NewLocalDriver(cfg), nil
-//	    })
-//	}
-func Drivers() *driverregistry.Registry[Driver, DiskConfig] { return drivers }
+// DefaultConfig returns the local driver's folder storage/files, a 10 MiB
+// cap, PNG, JPEG, GIF and WebP uploads, and links under /files. It names no
+// driver: the app sets Driver.
+func DefaultConfig() Config {
+	return Config{
+		Dir:      "storage/files",
+		MaxSize:  10 << 20,
+		Types:    []string{"image/png", "image/jpeg", "image/gif", "image/webp"},
+		LinkPath: "/files",
+	}
+}
 
-// StorageManager is the interface satisfied by *Manager. It covers the
-// methods used through app.Services and router.Context for disk management.
-// The canonical declaration lives in the stdlib-only contract leaf.
-type StorageManager = contract.StorageManager
+// Info describes a stored file.
+type Info struct {
+	// Key names the file in its store.
+	Key string
+	// Size is its length in bytes.
+	Size int64
+	// Type is its content type, detected from its first 512 bytes.
+	Type string
+	// Modified is when it was last written.
+	Modified time.Time
+}
 
-// Verify *Manager implements StorageManager at compile time.
-var _ contract.StorageManager = (*Manager)(nil)
+// Store is where the bytes live; every key it sees is checked. A Store
+// without links of its own gets sealed links when it is also a [Placer].
+type Store interface {
+	// Put writes r under key. A reader never sees a part-written file.
+	Put(ctx context.Context, key string, r io.Reader, info Info) error
+	// Open returns the file for reading and seeking, and its Info.
+	Open(ctx context.Context, key string) (io.ReadSeekCloser, Info, error)
+	// Delete removes key. Deleting a missing key is not an error.
+	Delete(ctx context.Context, key string) error
+	// URL returns a link to key that stops working after ttl, or
+	// ErrNoLinks if the driver has no links of its own.
+	URL(ctx context.Context, key string, ttl time.Duration) (string, error)
+}
 
-// Verify the in-package storage drivers satisfy the contract driver interface.
-// The s3 driver lives in its own storage/s3 package and is left untouched here.
+// Placer is a Store that names where it keeps its bytes, such as its folder,
+// so a sealed link opens no store in another place.
+type Placer interface {
+	// Place returns the name of that place, such as local and the absolute
+	// folder.
+	Place() string
+}
+
+// Signer seals link tokens. A *crypt.Keyring is a Signer.
+type Signer interface {
+	// Encrypt seals plain for purpose and returns the token.
+	Encrypt(purpose string, plain []byte) (string, error)
+	// Decrypt opens the token s that Encrypt sealed for purpose.
+	Decrypt(purpose, s string) ([]byte, error)
+}
+
+// Files is the app's file storage: one Store and its rules. Many goroutines
+// can use one at once.
+type Files struct {
+	// store holds the bytes.
+	store Store
+	// links seals local and memory links; nil makes none.
+	links Signer
+	// maxSize caps an uploaded file.
+	maxSize int64
+	// types are the media types Upload accepts.
+	types []string
+	// linkPath is the route of sealed links.
+	linkPath string
+	// place names where the store keeps its bytes, so a sealed link opens
+	// only the store that made it; "" when it is not a Placer, and then it
+	// has no sealed links.
+	place string
+	// closer is the store New opened, when it is an io.Closer, for Close.
+	closer io.Closer
+}
+
+// MaxTTL is the longest life of a link.
+const MaxTTL = 7 * 24 * time.Hour
+
 var (
-	_ contract.StorageDriver = (*LocalDriver)(nil)
-	_ contract.StorageDriver = (*MemoryDriver)(nil)
+	// ErrKey is the error for a key that breaks the key rules.
+	ErrKey = problem.New(problem.Invalid, "storage: bad key")
+	// ErrTooLarge is the error for an upload over MaxSize.
+	ErrTooLarge = problem.New(problem.TooLarge, "storage: file too large")
+	// ErrType is the error for an upload whose bytes are not an allowed type.
+	ErrType = problem.New(problem.Invalid, "storage: file type not allowed")
+	// ErrNoFile is the error for a request without the named file part.
+	ErrNoFile = problem.New(problem.Invalid, "storage: no file in request")
+	// ErrNotFound is the error for a missing key, or a bad or expired link.
+	ErrNotFound = problem.New(problem.NotFound, "storage: not found")
+	// ErrNoLinks is the error for URL on a store without links of its own, such
+	// as local, when there is no Signer or the store is not a Placer.
+	ErrNoLinks = problem.New(problem.Unavailable, "storage: no link signer")
+	// ErrKeyClash is the error for a key that is a folder of another key's
+	// file, or the reverse, such as a and a/b on the local driver.
+	ErrKeyClash = problem.New(problem.Conflict, "storage: key clashes with another key")
 )
 
-// Manager manages multiple storage disks
-type Manager struct {
-	mu          sync.RWMutex
-	disks       map[string]Driver
-	config      Config
-	defaultDisk string
-	// shutdowns is the disks' lifecycle: it shuts the registry down, one
-	// run at a time (see Shutdown), retires a disk that leaves it
-	// otherwise, and counts Shutdowns, so a Configure whose drivers are
-	// built across one publishes nothing into the emptied manager. Called
-	// under mu.
-	shutdowns teardown.Children[Driver]
-	// owners asks the disks whether they own the caller, and remembers
-	// whose panic it reported. Called with mu released.
-	owners teardown.Owners
+// errCut is the Invalid error for an upload body that broke off or could not
+// be read.
+var errCut = problem.New(problem.Invalid, "storage: upload cut off")
+
+// The limits of the package.
+const (
+	// maxKey is the longest key CheckKey allows, in bytes.
+	maxKey = 512
+	// sniffLen is the most bytes http.DetectContentType considers.
+	sniffLen = 512
+	// formSlack is what the multipart framing may add to MaxSize: the
+	// boundaries, the part headers and any parts before the file.
+	formSlack = 64 << 10
+	// expirySize is the length of the expiry, in Unix nanoseconds, at the
+	// head of a link token.
+	expirySize = 8
+)
+
+// Driver opens a store for New, such as the local driver.
+type Driver interface {
+	// Name returns the name Config.Driver picks it by, such as local.
+	Name() string
+	// Open returns the store for cfg. ctx bounds any work it does to open.
+	Open(ctx context.Context, cfg Config) (Store, error)
 }
 
-// NewManager creates a new storage manager
-func NewManager(config Config) *Manager {
-	return &Manager{
-		disks:       make(map[string]Driver),
-		config:      config,
-		defaultDisk: config.Default,
+// ErrNoDriver means no driver is registered under Config.Driver.
+var ErrNoDriver = errors.New("storage: no driver")
+
+// drivers is the drivers Register keeps.
+var drivers = registry.New[Driver]("storage", "local", "memory", "s3")
+
+// Register makes d available to New under its name; a driver package calls
+// it in init. It panics when another driver has the name.
+func Register(d Driver) { drivers.Add(d.Name(), d) }
+
+// New returns the storage cfg.Driver names, opened by the driver registered
+// under that name. links seals local and memory links; it may be nil when the
+// app makes no links.
+func New(ctx context.Context, cfg Config, links Signer) (*Files, error) {
+	// Check the rules first, so a bad config fails before a driver starts.
+	if err := check(cfg); err != nil {
+		return nil, err
 	}
+
+	// Find the driver Config.Driver names, and open its store.
+	d, err := drivers.Find(cfg.Driver, ErrNoDriver)
+	if err != nil {
+		return nil, err
+	}
+
+	s, err := d.Open(ctx, cfg)
+	if err != nil {
+		return nil, drivers.OpenError(cfg.Driver, err)
+	}
+
+	// Keep the store, and close it in Close when it can be closed.
+	f, err := NewStore(cfg, s, links)
+	if err != nil {
+		return nil, err
+	}
+
+	f.closer, _ = s.(io.Closer)
+
+	return f, nil
 }
 
-// Configure configures the storage manager with the given configuration
-func (m *Manager) Configure(config Config) error {
-	return m.ConfigureWithContext(context.Background(), config)
+// NewStore returns storage over a Store the app provides. The app closes s;
+// Close leaves it open.
+func NewStore(cfg Config, s Store, links Signer) (*Files, error) {
+	if err := check(cfg); err != nil {
+		return nil, err
+	}
+
+	if s == nil {
+		return nil, errors.New("storage: Store is nil")
+	}
+
+	// Keep the media type of each allowed type, the part Upload compares.
+	types := make([]string, len(cfg.Types))
+	for i, t := range cfg.Types {
+		types[i] = media(t)
+	}
+
+	return &Files{store: s, links: links, maxSize: cfg.MaxSize, types: types, linkPath: cfg.LinkPath, place: place(s)}, nil
 }
 
-// ConfigureWithContext is the context-aware variant of Configure. The context
-// is used when bootstrapping context-aware drivers (e.g. s3).
-//
-// The disks' drivers are built with no lock held: a registered driver
-// factory is user code, and one that looks up a disk on this manager must
-// not wait on it. The configuration and the drivers built are then
-// published under one lock. When a factory fails, or panics (the panic is
-// its error), the drivers built before it are still published and the
-// error is returned, as before.
-//
-// A disk Configure replaces is closed before it returns, as AddDisk
-// closes one.
-//
-// A Configure whose drivers are built across a Shutdown publishes nothing:
-// it shuts down every driver it built, writes neither the configuration
-// nor the default disk, and returns an error that holds those drivers'
-// Shutdown errors.
-func (m *Manager) ConfigureWithContext(ctx context.Context, config Config) error {
-	m.mu.RLock()
-	generation := m.shutdowns.Generation()
-	m.mu.RUnlock()
+// Close closes the store New opened when it is an io.Closer, such as the
+// local driver's folder. A Store given to NewStore stays open.
+func (f *Files) Close() error {
+	if f.closer == nil {
+		return nil
+	}
 
-	built := make(map[string]Driver, len(config.Disks))
-	var err error
-	for name, diskConfig := range config.Disks {
-		var driver Driver
-		derr := teardown.Step(func() error {
-			var cerr error
-			driver, cerr = createDriverWithContext(ctx, diskConfig)
-			return cerr
-		})
-		if derr != nil {
-			err = errchain.Errorf("velocity/storage: failed to create driver for disk %s: %w", name, derr)
-			break
+	return f.closer.Close()
+}
+
+// place names where s keeps its bytes: what its Place method returns, such
+// as the folder of a local store, or "" when s is not a Placer.
+func place(s Store) string {
+	if p, ok := s.(Placer); ok {
+		return p.Place()
+	}
+
+	return ""
+}
+
+// check returns an error for a setting no driver can use: a cap not above
+// zero, or a LinkPath that is not a route.
+func check(cfg Config) error {
+	var errs []error
+	if cfg.MaxSize <= 0 {
+		errs = append(errs, config.Invalid("storage", "MaxSize", cfg.MaxSize, "must be above zero"))
+	}
+
+	if !strings.HasPrefix(cfg.LinkPath, "/") || strings.HasSuffix(cfg.LinkPath, "/") || strings.ContainsAny(cfg.LinkPath, "{}?# ") {
+		errs = append(errs, config.Invalid("storage", "LinkPath", cfg.LinkPath, "is not a path such as /files"))
+	}
+
+	return errors.Join(errs...)
+}
+
+// CheckKey returns ErrKey unless key is 1 to 512 bytes of lowercase
+// segments, each of a-z, 0-9, dot, dash and underscore, not starting with a dot.
+func CheckKey(key string) error {
+	if key == "" || len(key) > maxKey {
+		return ErrKey
+	}
+
+	// Check each segment: not empty, no dot first, only the allowed bytes.
+	for seg := range strings.SplitSeq(key, "/") {
+		if seg == "" || seg[0] == '.' {
+			return ErrKey
 		}
-		built[name] = driver
-	}
 
-	m.mu.Lock()
-	if m.shutdowns.Generation() != generation {
-		m.mu.Unlock()
-		errs := []error{errors.New("velocity/storage: the manager was shut down while the disks were configured")}
-		for name, driver := range built {
-			if derr := teardown.Close(ctx, driver); derr != nil {
-				errs = append(errs, errchain.Errorf("velocity/storage: shut down unpublished disk %q: %w", name, derr))
+		for i := range len(seg) {
+			if c := seg[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '-' && c != '_' {
+				return ErrKey
 			}
 		}
-		if err != nil {
-			errs = append(errs, err)
-		}
-		return errors.Join(errs...)
-	}
-	m.config = config
-	m.defaultDisk = config.Default
-	retires := make([]retirement, 0, len(built))
-	for name, driver := range built {
-		old := m.disks[name]
-		m.disks[name] = driver
-		retires = append(retires, retirement{name, m.shutdowns.Retire(m.disks, old)})
-	}
-	m.mu.Unlock()
-	for _, r := range retires {
-		teardown.Warn(nil, "storage", r.name, r.close())
-	}
-	return err
-}
-
-// retirement is the close of a disk that left the registry, under its
-// name.
-type retirement struct {
-	name  string
-	close func() error
-}
-
-// Disk returns a specific disk driver.
-// Returns ErrDiskNotFound if the named disk has not been configured.
-func (m *Manager) Disk(name string) (Driver, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.diskLocked(name)
-}
-
-// Default returns the default disk driver.
-// Returns ErrDiskNotFound if the default disk has not been configured.
-// The default's name and its disk are read under one lock, so a
-// concurrent SetDefault or Configure is seen whole or not at all.
-func (m *Manager) Default() (Driver, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.diskLocked(m.defaultDisk)
-}
-
-// diskLocked returns the disk name. The caller holds m.mu.
-func (m *Manager) diskLocked(name string) (Driver, error) {
-	if driver, ok := m.disks[name]; ok {
-		return driver, nil
-	}
-	return nil, errchain.Errorf("velocity/storage: disk %q not found: %w", name, ErrDiskNotFound)
-}
-
-// AddDisk adds a new disk to the manager. It closes the disk it displaces
-// before returning: contained, once, unless the manager still holds it
-// under another name; the call succeeds, so a failure to close it is
-// written once as a warning, through the fallback logger (the manager has
-// no logger of its own). A configuration call, not concurrent with the
-// disks' use.
-func (m *Manager) AddDisk(name string, driver Driver) {
-	m.mu.Lock()
-	old := m.disks[name]
-	m.disks[name] = driver
-	retire := m.shutdowns.Retire(m.disks, old)
-	m.mu.Unlock()
-	teardown.Warn(nil, "storage", name, retire())
-}
-
-// SetDefault sets the default disk
-func (m *Manager) SetDefault(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if _, ok := m.disks[name]; !ok {
-		return ErrDiskNotFound
 	}
 
-	m.defaultDisk = name
 	return nil
 }
 
-// Shutdown drains each configured disk driver. Drivers that implement
-// contract.ShutdownAware (e.g. LocalDriver, which holds an *os.Root
-// file descriptor) get their Shutdown called; drivers that don't are
-// skipped. Every driver's Shutdown is attempted even if an earlier one
-// fails or panics (a panic is that driver's error), and the errors are
-// aggregated via errors.Join so no partial failure is masked. The disk
-// registry is cleared regardless of errors so a closed driver is no longer
-// resolvable via Disk().
-//
-// The children are shut down on a goroutine of the manager's own, as one
-// run; Shutdown waits for it or for ctx, whichever ends first, and at ctx
-// the run goes on. A Shutdown that overlaps a run waits for the same run,
-// and one that finds nothing new returns that run's retained result
-// instead of nil, also when a child was published and removed again since.
-// A Shutdown's result covers every child published before the call,
-// including those an earlier Shutdown was still closing. A Shutdown called
-// from a child's Shutdown, or from work a disk's Shutdown waits for (the
-// stream of a write the local driver is copying, also on a disk an earlier
-// Shutdown is still draining), returns an error wrapping
-// contract.ErrStopFromOwnWork at once and changes nothing: it would wait
-// on itself.
-func (m *Manager) Shutdown(ctx context.Context) error {
-	if m.diskOwnsCaller() {
-		return errchain.Errorf("velocity/storage: Shutdown called from work a disk's Shutdown waits for: %w", contract.ErrStopFromOwnWork)
+// sniff reads the first 512 bytes of r and returns them and the content type
+// they show.
+func sniff(r io.Reader) ([]byte, string, error) {
+	// Only a clean end of r is a short file; io.ErrUnexpectedEOF from r is
+	// a failure.
+	var head bytes.Buffer
+	if _, err := io.CopyN(&head, r, sniffLen); err != nil && !ctxio.CleanEOF(err) {
+		return nil, "", err
 	}
-	m.mu.Lock()
-	wait := m.shutdowns.Shutdown(&m.disks, func(name string, err error) error {
-		return errchain.Errorf("velocity/storage: shutdown disk %q: %w", name, err)
-	})
-	m.mu.Unlock()
-	return wait(ctx)
+
+	return head.Bytes(), http.DetectContentType(head.Bytes()), nil
 }
 
-// OwnsCaller reports whether the calling goroutine is closing one of the
-// manager's disks, or runs work a disk's Shutdown waits for (a write the
-// local driver is copying from its stream), so a stop it calls that waits
-// for the manager's Shutdown would wait on itself. A disk answers for its
-// own work by exporting OwnsCaller() bool. The disks asked are the
-// registered ones and the ones that left the registry and are still
-// closing (a Shutdown under way drains them, or AddDisk displaced them):
-// the manager's Shutdown waits for those too. They are read under the
-// manager's read lock and asked after it is released. A disk's OwnsCaller
-// is user code: one that panics is taken as not owning the caller, and the
-// panic is written once per disk as a warning, through the fallback logger
-// (the manager has no logger of its own).
-func (m *Manager) OwnsCaller() bool {
-	return m.shutdowns.OwnsCaller() || m.diskOwnsCaller()
+// media returns the media type of a content type, without parameters, in
+// lowercase.
+func media(typ string) string {
+	m, _, _ := strings.Cut(typ, ";")
+	return strings.ToLower(strings.TrimSpace(m))
 }
 
-// diskOwnsCaller reports whether a disk, registered or still closing,
-// answers that the calling goroutine runs its own work.
-func (m *Manager) diskOwnsCaller() bool {
-	m.mu.RLock()
-	disks := slices.AppendSeq(m.shutdowns.Closing(), maps.Values(m.disks))
-	m.mu.RUnlock()
-	for _, disk := range disks {
-		if m.owners.Owns(disk) {
-			return true
-		}
+// Put writes r under key and returns its Info. It streams; it does not
+// apply MaxSize or Types, which are for uploads.
+func (f *Files) Put(ctx context.Context, key string, r io.Reader) (Info, error) {
+	if err := CheckKey(key); err != nil {
+		return Info{}, err
 	}
-	return false
-}
 
-// createDriverWithContext creates a driver using the provided context for
-// drivers that require network I/O during construction (e.g. s3).
-func createDriverWithContext(ctx context.Context, config DiskConfig) (Driver, error) {
-	d, err := drivers.Resolve(ctx, config.Driver, config)
+	head, typ, err := sniff(r)
 	if err != nil {
-		return nil, errchain.Errorf("velocity/storage: %w", err)
+		return Info{}, err
 	}
-	return d, nil
+
+	return f.put(ctx, key, head, typ, r)
 }
 
-// ValidateConfig checks c's structure (Config.Validate) and that every disk
-// names a registered driver, so an unknown or unimported disk driver fails
-// at boot instead of when the disk is first used. The driver check lives
-// here, not on Config, because Config is defined in contract, which cannot
-// reach this package's registry.
-func ValidateConfig(c Config) error {
-	if err := c.Validate(); err != nil {
+// put streams head then rest to the store under key.
+func (f *Files) put(ctx context.Context, key string, head []byte, typ string, rest io.Reader) (Info, error) {
+	// Count the bytes as they pass, for Size.
+	body := &counter{r: io.MultiReader(bytes.NewReader(head), rest)}
+	info := Info{Key: key, Type: typ}
+	if err := f.store.Put(ctx, key, body, info); err != nil {
+		return Info{}, err
+	}
+
+	info.Size = body.n
+	info.Modified = time.Now()
+
+	return info, nil
+}
+
+// counter counts the bytes read through it.
+type counter struct {
+	// r is the source.
+	r io.Reader
+	// n is the bytes read so far.
+	n int64
+}
+
+// Read reads from r and counts.
+func (c *counter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+
+	return n, err
+}
+
+// Open returns the file under key for reading. The caller closes it.
+func (f *Files) Open(ctx context.Context, key string) (io.ReadSeekCloser, Info, error) {
+	if err := CheckKey(key); err != nil {
+		return nil, Info{}, err
+	}
+
+	return f.store.Open(ctx, key)
+}
+
+// Delete removes the file under key.
+func (f *Files) Delete(ctx context.Context, key string) error {
+	if err := CheckKey(key); err != nil {
 		return err
 	}
-	names := make([]string, 0, len(c.Disks))
-	for name := range c.Disks {
-		names = append(names, name)
+
+	return f.store.Delete(ctx, key)
+}
+
+// Serve streams the file under key to w, with Range and conditional
+// requests. Raster images show inline; every other type downloads.
+func (f *Files) Serve(w http.ResponseWriter, r *http.Request, key string) error {
+	rc, info, err := f.Open(r.Context(), key)
+	if err != nil {
+		return err
 	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err := drivers.Check(c.Disks[name].Driver); err != nil {
-			return errchain.Errorf("velocity/storage: disk %q: %w", name, err)
-		}
+
+	src := &guarded{rc: rc}
+	defer src.Close()
+
+	// Say what the file is and how it opens; the browser must not guess.
+	h := w.Header()
+	h.Set("Content-Type", disposition.Type(info.Type))
+	h.Set("Content-Disposition", disposition.Of(key, info.Type))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "private")
+
+	// Stream it. Past this point the status is sent, so a read error cuts
+	// the response; return it, so it is logged.
+	http.ServeContent(w, r, "", info.Modified, src)
+	if err := src.Err(); err != nil {
+		return fmt.Errorf("storage: serve %s: %w", key, err)
 	}
+
 	return nil
+}
+
+// guarded serves one file to ServeContent, which for a multi-range request
+// reads from a goroutine that can outlive the call. No lock is held during
+// a read, so Close never waits on one: a Close during a read leaves the file
+// to that read to close when it returns. The first read error is kept.
+type guarded struct {
+	// mu guards the fields below, never across a read.
+	mu sync.Mutex
+	// rc is the file.
+	rc io.ReadSeekCloser
+	// reading is true while a read is in flight.
+	reading bool
+	// closed is true once Close was called.
+	closed bool
+	// err is the first error a read returned, other than io.EOF.
+	err error
+}
+
+// errClosed is the error for a read or seek after Close.
+var errClosed = errors.New("storage: file closed")
+
+// Read reads without the lock, keeps the error, and closes the file if
+// Close came during the read.
+func (g *guarded) Read(p []byte) (int, error) {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return 0, errClosed
+	}
+
+	g.reading = true
+	g.mu.Unlock()
+
+	n, err := g.rc.Read(p)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reading = false
+	if err != nil && !ctxio.CleanEOF(err) && g.err == nil {
+		g.err = err
+	}
+
+	if g.closed {
+		g.rc.Close()
+	}
+
+	return n, err
+}
+
+// Seek seeks. ServeContent never seeks during a read.
+func (g *guarded) Seek(offset int64, whence int) (int64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return 0, errClosed
+	}
+
+	return g.rc.Seek(offset, whence)
+}
+
+// Close closes the file now, or when the read in flight returns.
+func (g *guarded) Close() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return nil
+	}
+
+	g.closed = true
+	if g.reading {
+		return nil
+	}
+
+	return g.rc.Close()
+}
+
+// Err returns the first read error.
+func (g *guarded) Err() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.err
 }

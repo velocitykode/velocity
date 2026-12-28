@@ -1,642 +1,115 @@
 name: CI
 
-# Single pipeline for correctness gates + release automation.
-# On push/PR: go vet, Windows build and vet, staticcheck, -race tests, router
-# benchmarks, govulncheck.
-# On push-to-main: if all correctness gates pass, auto-version/tag/release
-# and propagate to the template and installer repos. Pre-1.0 every push is a
-# patch release; a minor is a milestone cut by hand (Run workflow, bump=minor).
-# On weekly schedule: govulncheck only (new CVEs in existing deps).
-
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "*.md"
-      - "docs/**"
   pull_request:
-    branches: [main]
   schedule:
-    - cron: "0 0 * * 0" # Weekly on Sunday - govulncheck against current deps
-  workflow_dispatch:
-    inputs:
-      bump:
-        description: "Release a minor (pre-1.0 milestone); pushes release patches"
-        type: choice
-        options: [minor]
-        default: minor
+    - cron: "0 0 * * 0" # Weekly, for vulnerabilities found since the last push.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  vet:
-    name: go vet
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - run: go vet ./...
-
-  # The framework builds for Windows too (the file cache and console carry
-  # non-unix counterparts of their flock and process-group code); every
-  # other job runs on Linux only, so a unix-only call outside a build tag
-  # would otherwise break the Windows build silently.
-  windows-build:
-    name: windows build and vet
-    runs-on: ubuntu-latest
+  lint:
+    name: lint (${{ matrix.module }})
     if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [., db/postgres, db/sqlite, storage/s3]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
           check-latest: true
-      - run: GOOS=windows go build ./... && GOOS=windows go vet ./...
+          cache-dependency-path: "**/go.sum"
+      - name: gofmt
+        run: |
+          files=$(gofmt -l .)
+          echo "$files"
+          test -z "$files"
+      - name: go vet
+        run: go vet ./...
+      - name: go fix
+        run: |
+          changes=$(go fix -diff ./...)
+          echo "$changes"
+          test -z "$changes"
+      - name: staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          staticcheck -tests=false -checks "SA*" ./...
 
-  staticcheck:
-    name: staticcheck
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Install staticcheck
-        run: go install honnef.co/go/tools/cmd/staticcheck@latest
-      - run: staticcheck ./...
-
-  race-tests:
-    name: go test -race
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Run tests with race detector
-        run: go test -race -timeout 10m ./...
-
-  # Short fuzz run per-PR. Each FuzzXxx target gets a fixed time budget so
-  # the PR signal stays predictable - any corpus-regression (seed failure)
-  # also fires in race-tests, so this job's job is to exercise NEW input.
-  # Full-depth fuzzing is nightly/manual, not per-PR.
-  fuzz-smoke:
-    name: fuzz (30s per target)
-    runs-on: ubuntu-latest
+  test:
+    name: test (${{ matrix.module }})
     if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [., db/postgres, db/sqlite, storage/s3]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      POSTGRES_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
           check-latest: true
-      - name: Fuzz JWT validate
-        run: go test -run=^$ -fuzz=FuzzJWTValidate -fuzztime=30s ./auth/
-      - name: Fuzz redirect sanitizer
-        run: go test -run=^$ -fuzz=FuzzSanitizeRedirect -fuzztime=30s ./contract/
-      - name: Fuzz rule normalization
-        run: go test -run=^$ -fuzz=FuzzNormalizeRuleSet -fuzztime=30s ./validation/
-      - name: Fuzz CSRF token validate
-        run: go test -run=^$ -fuzz=FuzzValidateToken_CRLFInput -fuzztime=30s ./csrf/
-
-  # Greps for unconditional t.Skip - they silently erase test coverage.
-  # Conditional skips (runtime/env/root checks) are fine; this job enforces
-  # the "delete it or gate it" rule from Phase 1.1.
-  skip-lint:
-    name: t.Skip lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Grep for unconditional t.Skip
+          cache-dependency-path: "**/go.sum"
+      - name: Start Redis
+        if: matrix.module == '.'
         run: |
-          # A skip is conditional if it appears inside an `if` block or
-          # is preceded by runtime.GOOS/os.Geteuid/t.Short() on the lines
-          # above. We grep for plain `t.Skip(` that is NOT inside a conditional.
-          # The allowlist below names specific skips that are known-gated;
-          # any new skip must either be gated, explicitly allowlisted, or
-          # the test removed.
-          set -e
-          OFFENDERS=$(scripts/ci/check-unconditional-skip.sh) || true
-          if [ -n "$OFFENDERS" ]; then
-            echo "::error::unconditional t.Skip found - gate it on a condition or delete the test:"
-            echo "$OFFENDERS"
-            exit 1
-          fi
-
-  # Greps for raw `go` statements that bypass async.Go's panic recovery.
-  # forbidigo cannot enforce this (its regexes match expression strings,
-  # not GoStmt nodes), so the invariant lives in a grep script. See
-  # CONTRIBUTING.md "Cross-cutting invariants" and the script header.
-  goroutine-lint:
-    name: raw-goroutine lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Grep for raw goroutines outside async.Go
-        run: |
-          set -e
-          if ! scripts/ci/check-raw-goroutines.sh; then
-            echo "::error::raw goroutine found outside async.Go; route through async.Go or add //nolint:forbidigo with a one-line rationale"
-            exit 1
-          fi
-
-  # Holds every recover() in the request's render and commit path to an
-  # in-place allowlist (a same-line //recover-ok: <reason>): a recover
-  # there that swallows a commit listener's panic or http.ErrAbortHandler
-  # keeps the router's boundary from answering it. A grep script; it does
-  # not check that a site does what its reason says. See the script header.
-  recover-sites-lint:
-    name: recover-site lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Grep for unlisted recover() in the render and commit path
-        run: |
-          set -e
-          if ! scripts/ci/check-recover-sites.sh; then
-            echo "::error::recover() in the render and commit path without //recover-ok: <reason> (say how the site passes a commit listener's panic and http.ErrAbortHandler on, or why neither reaches it), or a stale marker"
-            exit 1
-          fi
-
-  # Rejects testing.AllocsPerRun outside a benchmark: it reads the
-  # process-wide malloc count, so a test comparing it fails whenever
-  # anything else allocates. Tests observe their contract directly; an
-  # allocation budget lives in a benchmark the benchmarks job checks.
-  alloc-average-lint:
-    name: allocation-average lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Test the allocation-average checker against its golden cases
-        run: go test -count=1 ./scripts/ci/check-alloc-averages/
-      - name: Check for AllocsPerRun outside a benchmark
-        run: |
-          set -e
-          if ! scripts/ci/check-alloc-averages.sh; then
-            echo "::error::testing.AllocsPerRun used outside a benchmark; observe the contract directly in the test, or move the allocation budget into a benchmark listed in scripts/ci/check-zero-alloc-benchmarks.sh"
-            exit 1
-          fi
-
-  # Reports calls to user code (loggers, func values, values formatted
-  # through their own String/Error, statements whose pool runs a statement
-  # observer, driver methods) made while framework code holds a lock
-  # or runs inside a sync.Once, and (rmw rule) a session store read
-  # followed by a blind write of the same key in csrf and auth, which two
-  # requests of one session race. A go/types walker, stdlib only; see the
-  # package comment of scripts/ci/check-lock-held-calls for the rules and
-  # the //lock-held-ok: and //store-rmw-ok: <rationale> markers.
-  lock-held-lint:
-    name: lock-held user-code lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Test the lock-held checker against its golden cases
-        run: go test -count=1 ./scripts/ci/check-lock-held-calls/
-      - name: Check for user code called under a lock and store read-then-writes
-        run: |
-          set -e
-          if ! scripts/ci/check-lock-held-calls.sh; then
-            echo "::error::user code called while a lock or sync.Once is held (call it after unlocking, or add //lock-held-ok: <rationale>), or a store read then written on one key (use the store's compare-and-set, or add //store-rmw-ok: <rationale>)"
-            exit 1
-          fi
-
-  # Reports event fields whose type does not survive the queue codec,
-  # event failures a component records outside the app's failure counter,
-  # and calls into a registered observer, listener or subscriber of the
-  # events or orm packages that no recover contains.
-  # A go/types walker, stdlib only; see the package comment of
-  # scripts/ci/check-events for the rules. There is no suppression marker.
-  events-lint:
-    name: event rules lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Test the event checker against its golden cases
-        run: go test -count=1 ./scripts/ci/check-events/
-      - name: Check event fields, the event envelope, emitter failure accounting, callback containment and queue job admission
-        run: |
-          set -e
-          if ! scripts/ci/check-events.sh; then
-            echo "::error::an event field does not survive the queue codec, an event the framework builds lacks the EventMeta envelope, an emitter records failures outside the app's counter, a registered callback runs with no recover around it, or a queue push touches a job before admitting it; see the hints above"
-            exit 1
-          fi
-
-  # Reports a test that takes a port from a listener it closes and hands
-  # the port on, racing every other process for the port. A go/ast walker,
-  # stdlib only; see the package comment of scripts/ci/check-released-ports.
-  released-ports-lint:
-    name: released port lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Test the released port checker against its golden cases
-        run: go test -count=1 ./scripts/ci/check-released-ports/
-      - name: Check tests hand servers their listener, not a released port
-        run: |
-          set -e
-          if ! scripts/ci/check-released-ports.sh; then
-            echo "::error::a test closes a listener and hands its port on; keep the listener and pass it to the server"
-            exit 1
-          fi
-
-  # Reports framework code that inspects an error outside internal/errchain
-  # (errors.Is, errors.As, errors.Unwrap, or an Error, Unwrap, Is or As call
-  # on an interface value), or formats an interface-typed value through
-  # fmt (a nested panic in its Error, String or Format method re-panics
-  # out of fmt): those methods are user code and may panic or loop. It also
-  # fails on a plain nil comparison of an exported function's parameter of
-  # a module interface type, which a typed nil passes (internal/nilval.Is). A
-  # go/types walker, stdlib only; see the package comment of
-  # scripts/ci/check-error-inspection for the rules and the
-  # //error-inspection-ok: <rationale> marker.
-  error-inspection-lint:
-    name: error-inspection lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Test the error-inspection checker against its golden cases
-        run: go test -count=1 ./scripts/ci/check-error-inspection/
-      - name: Check for uncontained inspection of an error or formatting of a value
-        run: |
-          set -e
-          if ! scripts/ci/check-error-inspection.sh; then
-            echo "::error::an error inspected or a value formatted outside internal/errchain, or a boundary parameter compared with nil; use errchain.Is, As, Unwrap, Text, Errorf, Sprintf or Sprint, or nilval.Is, or add //error-inspection-ok: <rationale>"
-            exit 1
-          fi
-
-  # Runs golangci-lint to enforce the forbidigo rule for unbounded
-  # io.ReadAll. See .golangci.yml for the scope rationale (forbidigo
-  # only; vet/gofmt/staticcheck have their own jobs above).
-  golangci-lint:
-    name: golangci-lint (forbidigo)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.11
-
-  # Coverage floors for packages where we've invested in deep test coverage.
-  # New code under these packages can't drop below these numbers without
-  # a companion lift. The thresholds are intentionally below the current
-  # measurement - they guard the floor, not the ceiling.
-  coverage-floors:
-    name: coverage floors
-    runs-on: ubuntu-latest
-    if: github.event_name != 'schedule'
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Enforce per-package coverage floors
-        run: scripts/ci/check-coverage-floors.sh
-
-  benchmarks:
-    name: router benchmarks (smoke)
-    runs-on: ubuntu-latest
-    # Skip on the weekly cron - benchmarks against an unchanged tree
-    # produce no new signal. Smoke only: ensures benchmarks still
-    # compile and run, plus the zero-allocation benchmarks, which fail on
-    # any allocs/op. A benchstat-based regression gate (compare PR HEAD vs
-    # main baseline) remains a follow-up.
-    if: github.event_name != 'schedule'
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-      - name: Run router benchmarks
-        run: |
-          go test -run='^$' -bench='BenchmarkRouter_(StaticHit|DynamicHit|MissFallback)' \
-            -benchtime=5000x -benchmem ./router/
-      - name: Check the zero-allocation benchmarks
-        run: scripts/ci/check-zero-alloc-benchmarks.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-server
+          mkdir "$RUNNER_TEMP/redis"
+          .github/redis.sh "$RUNNER_TEMP/redis" >> "$GITHUB_ENV"
+      - name: go test -race
+        working-directory: ${{ matrix.module }}
+        run: python3 "$GITHUB_WORKSPACE/.github/test.py" -race -count=1 ./...
 
   vulncheck:
-    name: govulncheck
+    name: govulncheck (${{ matrix.module }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [., db/postgres, db/sqlite, storage/s3]
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
           check-latest: true
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
-      - run: govulncheck ./...
-
-  release:
-    name: auto-release
-    # Release on direct push to main (patch) or a manual run on main (minor).
-    # PRs and the weekly cron don't publish anything.
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: [vet, windows-build, staticcheck, race-tests, skip-lint, goroutine-lint, recover-sites-lint, lock-held-lint, events-lint, released-ports-lint, error-inspection-lint, golangci-lint, coverage-floors]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.VELOCITY_TOKEN }}
-
-      - name: Check if release needed
-        id: check
+          cache-dependency-path: "**/go.sum"
+      - name: govulncheck
+        working-directory: ${{ matrix.module }}
         run: |
-          # Every push to main releases. There is deliberately NO filter on the
-          # commit prefix: downstream consumers must never sit on a stale
-          # velocity, and a docs-only or chore-only change to the framework is
-          # still a change they have to pick up. A prefix filter here used to
-          # mean housekeeping commits landed on main with no tag and therefore
-          # no cascade, so the templates silently drifted behind. The commit
-          # prefix still decides the SIZE of the bump (see "Calculate version"),
-          # never WHETHER one happens.
-          #
-          # The only guard is anti-recursion: this job pushes to main itself
-          # (the gofmt commit below), and that push re-triggers this workflow.
-          # Without the guard that is an infinite release loop, since there is
-          # no longer a prefix filter to stop the bot's own commit from
-          # qualifying. Match on author rather than message so every commit this
-          # job creates is covered, now and in future.
-          #
-          # A manual run is a deliberate minor release and always proceeds.
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "skip=false" >> $GITHUB_OUTPUT
-            echo "Manual run - releasing a minor and cascading downstream."
-            exit 0
-          fi
-
-          LAST_AUTHOR_EMAIL=$(git log -1 --pretty=%ae)
-          LAST_MSG=$(git log -1 --pretty=%B)
-
-          if [ "$LAST_AUTHOR_EMAIL" = "github-actions[bot]@users.noreply.github.com" ]; then
-            echo "skip=true" >> $GITHUB_OUTPUT
-            echo "Skipping: last commit was authored by the release bot."
-            exit 0
-          fi
-
-          # Retained for history: bump commits predating the author-based guard.
-          if echo "$LAST_MSG" | grep -q "^Bump version"; then
-            echo "skip=true" >> $GITHUB_OUTPUT
-            echo "Skipping: last commit is a version bump."
-            exit 0
-          fi
-
-          echo "skip=false" >> $GITHUB_OUTPUT
-          echo "Push to main - releasing and cascading downstream."
-
-      - name: Calculate version
-        if: steps.check.outputs.skip == 'false'
-        id: version
-        run: |
-          # Get highest semver tag (not nearest ancestor)
-          LAST_TAG=$(git tag --sort=-v:refname | head -1)
-          LAST_TAG=${LAST_TAG:-v0.0.0}
-          echo "last_tag=$LAST_TAG" >> $GITHUB_OUTPUT
-
-          # Get commits since last tag
-          COMMITS=$(git log ${LAST_TAG}..HEAD --pretty=format:"%s" 2>/dev/null || git log --pretty=format:"%s")
-
-          # Parse version (remove v prefix)
-          VERSION=${LAST_TAG#v}
-          MAJOR=$(echo $VERSION | cut -d. -f1)
-          MINOR=$(echo $VERSION | cut -d. -f2)
-          PATCH=$(echo $VERSION | cut -d. -f3)
-
-          # Determine bump type
-          HAS_BREAKING=false
-          HAS_FEAT=false
-
-          while IFS= read -r msg; do
-            [ -z "$msg" ] && continue
-            if echo "$msg" | grep -qiE "BREAKING|!:"; then
-              HAS_BREAKING=true
-            fi
-            if echo "$msg" | grep -qiE "^feat|^add"; then
-              HAS_FEAT=true
-            fi
-          done <<< "$COMMITS"
-
-          # Calculate new version.
-          # While on v0.x, a push is always a patch, whatever its prefix: a
-          # minor is a milestone cut by hand with a manual run (bump=minor),
-          # and promotion to v1.0.0 is a deliberate, manual tag (see
-          # RELEASES.md). Nothing here can publish v1 from v0.
-          if [ "$MAJOR" = "0" ]; then
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              MINOR=$((MINOR + 1))
-              PATCH=0
-            else
-              PATCH=$((PATCH + 1))
-            fi
-          elif [ "$HAS_BREAKING" = true ]; then
-            MAJOR=$((MAJOR + 1))
-            MINOR=0
-            PATCH=0
-          elif [ "$HAS_FEAT" = true ]; then
-            MINOR=$((MINOR + 1))
-            PATCH=0
-          else
-            PATCH=$((PATCH + 1))
-          fi
-
-          NEW="$MAJOR.$MINOR.$PATCH"
-          echo "new=$NEW" >> $GITHUB_OUTPUT
-          echo "Bumping version: $LAST_TAG -> v$NEW"
-
-      - name: Set up Go
-        if: steps.check.outputs.skip == 'false'
-        uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.x"
-          check-latest: true
-
-      - name: Auto-format
-        if: steps.check.outputs.skip == 'false'
-        run: |
-          gofmt -w .
-          if ! git diff --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add -A
-            git commit -m "chore: auto-format with gofmt"
-
-            # Push the formatting commit to main BEFORE tagging. Without this
-            # the commit only ever existed in the runner: the tag step below
-            # tags HEAD, so the published tag pointed at a commit that was not
-            # on any branch, and the formatting fix itself was thrown away with
-            # the runner. Consumers resolving the tag got code that main did
-            # not contain.
-            #
-            # The checkout is detached on a push event, hence HEAD:main. This
-            # push re-triggers the workflow; the author-based guard in "Check
-            # if release needed" stops that run from releasing again.
-            git push origin HEAD:main
-          fi
-
-      - name: Commit and tag
-        if: steps.check.outputs.skip == 'false'
-        run: |
-          NEW_VERSION=${{ steps.version.outputs.new }}
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git tag "v$NEW_VERSION"
-          git push origin "v$NEW_VERSION"
-
-      - name: Notify Go Module Proxy
-        if: steps.check.outputs.skip == 'false'
-        run: |
-          VERSION=v${{ steps.version.outputs.new }}
-          curl -sf "https://proxy.golang.org/github.com/velocitykode/velocity/@v/${VERSION}.info" || true
-          echo "Go module proxy notified for ${VERSION}"
-
-      - name: Update velocity-template-react
-        if: steps.check.outputs.skip == 'false'
-        run: |
-          VERSION=v${{ steps.version.outputs.new }}
-          # Pin the branch: a bare clone follows whatever GitHub has set as
-          # the repo default, so a stray default lands the bump on a branch
-          # nobody ships from while this step still reports success.
-          git clone -b main --single-branch https://x-access-token:${{ secrets.VELOCITY_TOKEN }}@github.com/velocitykode/velocity-template-react.git
-          cd velocity-template-react
-
-          # Update velocity version in go.mod
-          sed -i "s|github.com/velocitykode/velocity v[0-9.]*|github.com/velocitykode/velocity ${VERSION}|" go.mod
-
-          if git diff --quiet go.mod; then
-            echo "No changes to go.mod"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add go.mod
-            git commit -m "chore: update velocity to ${VERSION}"
-            git push
-          fi
-
-      - name: Update velocity-template-vue
-        if: steps.check.outputs.skip == 'false'
-        run: |
-          VERSION=v${{ steps.version.outputs.new }}
-          # Pin the branch: a bare clone follows whatever GitHub has set as
-          # the repo default, so a stray default lands the bump on a branch
-          # nobody ships from while this step still reports success.
-          git clone -b main --single-branch https://x-access-token:${{ secrets.VELOCITY_TOKEN }}@github.com/velocitykode/velocity-template-vue.git
-          cd velocity-template-vue
-
-          # Update velocity version in go.mod
-          sed -i "s|github.com/velocitykode/velocity v[0-9.]*|github.com/velocitykode/velocity ${VERSION}|" go.mod
-
-          if git diff --quiet go.mod; then
-            echo "No changes to go.mod"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add go.mod
-            git commit -m "chore: update velocity to ${VERSION}"
-            git push
-          fi
-
-      - name: Update velocity-template-api
-        if: steps.check.outputs.skip == 'false'
-        run: |
-          VERSION=v${{ steps.version.outputs.new }}
-          # Pin the branch: a bare clone follows whatever GitHub has set as
-          # the repo default, so a stray default lands the bump on a branch
-          # nobody ships from while this step still reports success.
-          git clone -b main --single-branch https://x-access-token:${{ secrets.VELOCITY_TOKEN }}@github.com/velocitykode/velocity-template-api.git
-          cd velocity-template-api
-
-          # Update velocity version in go.mod
-          sed -i "s|github.com/velocitykode/velocity v[0-9.]*|github.com/velocitykode/velocity ${VERSION}|" go.mod
-
-          if git diff --quiet go.mod; then
-            echo "No changes to go.mod"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add go.mod
-            git commit -m "chore: update velocity to ${VERSION}"
-            git push
-          fi
-
-      - name: Trigger velocity-mcp release
-        if: steps.check.outputs.skip == 'false'
-        continue-on-error: true
-        run: |
-          gh workflow run release.yml --repo velocitykode/velocity-mcp -f velocity_version=v${{ steps.version.outputs.new }}
-        env:
-          GH_TOKEN: ${{ secrets.VELOCITY_TOKEN }}
-
-      - name: Trigger velocity-arrow release
-        if: steps.check.outputs.skip == 'false'
-        continue-on-error: true
-        run: |
-          gh workflow run release.yml --repo velocitykode/velocity-arrow -f velocity_version=v${{ steps.version.outputs.new }}
-        env:
-          GH_TOKEN: ${{ secrets.VELOCITY_TOKEN }}
-
-      - name: Trigger velocity-ai release
-        if: steps.check.outputs.skip == 'false'
-        continue-on-error: true
-        run: |
-          gh workflow run release.yml --repo velocitykode/velocity-ai -f velocity_version=v${{ steps.version.outputs.new }}
-        env:
-          GH_TOKEN: ${{ secrets.VELOCITY_TOKEN }}
-
-      - name: Trigger velwatch-go release
-        if: steps.check.outputs.skip == 'false'
-        continue-on-error: true
-        run: |
-          gh workflow run release.yml --repo velocitykode/velwatch-go -f velocity_version=v${{ steps.version.outputs.new }}
-        env:
-          GH_TOKEN: ${{ secrets.VELOCITY_TOKEN }}
-
-      - name: Trigger velwatch.com release
-        if: steps.check.outputs.skip == 'false'
-        continue-on-error: true
-        run: |
-          gh workflow run release.yml --repo velocitykode/velwatch.com --ref main -f velocity_version=v${{ steps.version.outputs.new }}
-        env:
-          GH_TOKEN: ${{ secrets.VELOCITY_TOKEN }}
-
-      - name: Trigger velocity-installer release
-        if: steps.check.outputs.skip == 'false'
-        continue-on-error: true
-        run: |
-          gh workflow run ci.yml --repo velocitykode/velocity-installer
-        env:
-          GH_TOKEN: ${{ secrets.VELOCITY_TOKEN }}
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...

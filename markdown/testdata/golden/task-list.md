@@ -1,3 +1,0 @@
-- [ ] open
-- [x] done
-- plain

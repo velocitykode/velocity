@@ -1,94 +1,67 @@
 package httpclient
 
 import (
-	"context"
-	"encoding/json"
+	"net/http"
 	"time"
 
-	"github.com/velocitykode/velocity/contract"
-	"github.com/velocitykode/velocity/internal/eventmeta"
+	"go.vel.build/velocity/internal/probe"
 )
 
-// RequestSent is dispatched after an HTTP request completes successfully
-type RequestSent struct {
-	contract.EventMeta
-	Method       string
-	URL          string
-	StatusCode   int
-	Duration     time.Duration
-	RequestSize  int64
-	ResponseSize int64
+// Call is the before event of a call Do sends, and of each redirect it
+// follows. A listener's error stops the call and comes back from Do.
+type Call struct {
+	// Method is the request's method, such as GET.
+	Method string
+	// Host is the host it goes to, with its port when the URL has one.
+	Host string
+	// Path is the URL's path, without its query. It can hold a secret, such
+	// as a webhook's key: a listener that logs or exports it leaks it.
+	Path string
 }
 
-// Name returns the event name
-func (e *RequestSent) Name() string {
-	return "httpclient.request.completed"
-}
-
-// RequestFailed is dispatched when an HTTP request fails
-type RequestFailed struct {
-	contract.EventMeta
-	Method   string
-	URL      string
-	Err      error
+// Called is the after event of a call Do sent.
+type Called struct {
+	// Method is the request's method.
+	Method string
+	// Host is the host it reached, after any redirect.
+	Host string
+	// Status is the last answer's status, or 0 when none came.
+	Status int
+	// Attempts is how many times it was sent.
+	Attempts int
+	// Duration is how long the call took, every attempt included.
 	Duration time.Duration
+	// Error is how it failed: error, timeout or canceled, never the
+	// message; "" when an answer came.
+	Error string
 }
 
-// Name returns the event name
-func (e *RequestFailed) Name() string {
-	return "httpclient.request.failed"
-}
+// stopped is a Call listener's error that stopped a redirect: the app's own,
+// so Do keeps it.
+type stopped struct{ err error }
 
-// MarshalJSON encodes the event with Err as its text.
-func (e RequestFailed) MarshalJSON() ([]byte, error) {
-	type fields RequestFailed
-	return json.Marshal(struct {
-		fields
-		Err string `json:",omitempty"`
-	}{fields(e), eventmeta.ErrorText(e.Err)})
-}
+func (s stopped) Error() string { return s.err.Error() }
 
-// UnmarshalJSON decodes the event's JSON form: Err becomes an error with
-// the encoded text.
-func (e *RequestFailed) UnmarshalJSON(data []byte) error {
-	type fields RequestFailed
-	v := struct {
-		*fields
-		Err string `json:",omitempty"`
-	}{fields: (*fields)(e)}
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
+func (s stopped) Unwrap() error { return s.err }
+
+// The httpclient event points.
+var (
+	callCheck = probe.NewBefore[Call]()
+	called    = probe.NewAfter[Called](nil)
+)
+
+// checkCall runs the Call listeners for req.
+func checkCall(req *http.Request) error {
+	if !callCheck.On() {
+		return nil
 	}
-	e.Err = eventmeta.TextError(v.Err)
-	return nil
+
+	return callCheck.Check(req.Context(), Call{Method: req.Method, Host: req.URL.Host, Path: req.URL.Path})
 }
 
-// dispatchRequestSent dispatches a RequestSent event. The event is built
-// only when a dispatcher is installed.
-func (c *Client) dispatchRequestSent(ctx context.Context, method, url string, statusCode int, duration time.Duration, requestSize, responseSize int64) {
-	c.events.EmitBuilt(ctx, func() any {
-		return &RequestSent{
-			EventMeta:    eventmeta.Current(ctx),
-			Method:       method,
-			URL:          url,
-			StatusCode:   statusCode,
-			Duration:     duration,
-			RequestSize:  requestSize,
-			ResponseSize: responseSize,
-		}
-	})
-}
-
-// dispatchRequestFailed dispatches a RequestFailed event. The event is
-// built only when a dispatcher is installed.
-func (c *Client) dispatchRequestFailed(ctx context.Context, method, url string, err error, duration time.Duration) {
-	c.events.EmitBuilt(ctx, func() any {
-		return &RequestFailed{
-			EventMeta: eventmeta.Current(ctx),
-			Method:    method,
-			URL:       url,
-			Err:       err,
-			Duration:  duration,
-		}
-	})
+// emitCalled emits Called for req, which reached host.
+func emitCalled(req *http.Request, host string, status, attempts int, took time.Duration, err error) {
+	if called.On() {
+		called.Emit(req.Context(), Called{Method: req.Method, Host: host, Status: status, Attempts: attempts, Duration: took, Error: probe.ErrorKind(err)})
+	}
 }

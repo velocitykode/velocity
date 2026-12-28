@@ -1,3 +1,0 @@
-:::steps
-No headings here.
-:::

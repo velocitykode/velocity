@@ -1,48 +1,14 @@
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
-
-# Go
-/vendor/
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-*.test
-*.out
-go.work
-go.work.sum
-
-# Build
+# Build output
 /bin/
-/dist/
-/build/
+*.exe
+*.test
 
-# Logs
-*.log
-/storage/logs/
+# Coverage and profiles
+*.out
+coverage.*
+*.prof
 
-# Environment
-.env
-.env.local
-.env.*.local
-!.env.example
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Test coverage
-*.coverprofile
-coverage.txt
-coverage.html
-
-# Internal documentation (public docs at velocity-docs repo)
+# Local notes and tools
+CLAUDE.md
 /docs/
-
-# velocity binary
-velocity
+.claude/

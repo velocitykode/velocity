@@ -1,539 +1,649 @@
-package storage
+package storage_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"io"
-	"os"
+	"io/fs"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"go.vel.build/velocity/config"
+	"go.vel.build/velocity/crypt"
+	"go.vel.build/velocity/internal/testkit"
+	"go.vel.build/velocity/problem"
+	"go.vel.build/velocity/storage"
+	_ "go.vel.build/velocity/storage/local"
+	_ "go.vel.build/velocity/storage/memory"
 )
 
-// TestDriverInterface tests that all drivers implement the interface correctly
-func TestDriverInterface(t *testing.T) {
-	// Create test directory for local driver
-	testDir := filepath.Join(os.TempDir(), "velocity-storage-test")
-	os.RemoveAll(testDir)
-	defer os.RemoveAll(testDir)
+// The file bodies the tests store.
+var (
+	// pngBytes is the head of a PNG file.
+	pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 64)...)
+	// gifBytes is the head of a GIF file.
+	gifBytes = []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
+	// pdfBytes is the head of a PDF file.
+	pdfBytes = []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n")
+	// svgBytes is an SVG image with a script.
+	svgBytes = []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	// htmlBytes is a page with a script.
+	htmlBytes = []byte("<!DOCTYPE html><html><script>alert(1)</script></html>")
+)
 
-	drivers := map[string]Driver{
-		"local": NewLocalDriver(DiskConfig{
-			Driver: "local",
-			Root:   testDir,
-		}),
-		"memory": NewMemoryDriver(DiskConfig{
-			Driver:  "memory",
-			MaxSize: 10 * 1024 * 1024,
-		}),
+// testKey is a valid app key for crypt.
+const testKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+// newKeys returns a keyring from key.
+func newKeys(t testing.TB, key string) *crypt.Keyring {
+	t.Helper()
+	k, err := crypt.New(crypt.Config{Key: config.Secret(key)})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	for name, driver := range drivers {
-		t.Run(name, func(t *testing.T) {
-			testDriver(t, driver)
+	return k
+}
+
+// newFiles returns storage on driver, local in a temp folder, with links.
+func newFiles(t testing.TB, driver string, links storage.Signer) *storage.Files {
+	t.Helper()
+	cfg := storage.DefaultConfig()
+	cfg.Driver = driver
+	cfg.Dir = filepath.Join(t.TempDir(), "files")
+	f, err := storage.New(t.Context(), cfg, links)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return f
+}
+
+// drivers are the drivers every shared test runs on, by name.
+var drivers = []string{"local", "memory"}
+
+// init registers the test drivers.
+func init() {
+	storage.Register(failDriver{})
+	storage.Register(fakeDriver{})
+	storage.Register(storeDriver{name: "test-closer", store: opened})
+	storage.Register(storeDriver{name: "test-nostore"})
+}
+
+// TestDefaultConfig checks the defaults the page names.
+func TestDefaultConfig(t *testing.T) {
+	cfg := storage.DefaultConfig()
+	want := storage.Config{
+		Dir:      "storage/files",
+		MaxSize:  10485760,
+		Types:    []string{"image/png", "image/jpeg", "image/gif", "image/webp"},
+		LinkPath: "/files",
+	}
+	if fmt.Sprint(cfg) != fmt.Sprint(want) {
+		t.Errorf("DefaultConfig() = %+v, want %+v", cfg, want)
+	}
+}
+
+// TestCheckKey checks the key rules, with traversal, absolute paths,
+// separators, NUL and unicode look-alikes.
+func TestCheckKey(t *testing.T) {
+	good := []string{"a", "avatars/x1", "invoices/2026-0042.pdf", "a/b/c_d.e-f", "a..b", "0", strings.Repeat("a", 512), strings.Repeat("ab/", 170) + "ab"}
+	for _, k := range good {
+		if err := storage.CheckKey(k); err != nil {
+			t.Errorf("CheckKey(%q) = %v, want nil", k, err)
+		}
+	}
+
+	bad := []string{
+		"", strings.Repeat("a", 513),
+		"..", "../x", "a/../b", "a/..", "./a", "a/./b", ".hidden", "a/.b", "...",
+		"/etc/passwd", "/a", "a/", "a//b", "/",
+		`a\b`, `..\x`, `c:\x`, "c:", "a:b",
+		"a\x00b", "a\x00", "\x00",
+		"A", "Avatars/x", "aB",
+		"a b", "a\tb", "a\nb", "a%2e%2e", "a?b", "a#b", "a*b", "~a", "a+b",
+		"é", "e\u0301", "\uff41", "a\u2215b", "a\u2044b", "a\u2024\u2024b", "\u2024\u2024/x", "a\uff0fb", "\ufeffa", "a\u200bb", "\xff", "a\xc0\xafb",
+	}
+	for _, k := range bad {
+		if err := storage.CheckKey(k); !errors.Is(err, storage.ErrKey) || !errors.Is(err, problem.Invalid) {
+			t.Errorf("CheckKey(%q) = %v, want ErrKey", k, err)
+		}
+	}
+}
+
+// TestNewErrors checks the configs New and NewStore refuse.
+func TestNewErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*storage.Config)
+		want string
+	}{
+		{"zero cap", func(c *storage.Config) { c.MaxSize = 0 }, "storage: MaxSize=0 must be above zero"},
+		{"zero cap and no link path", func(c *storage.Config) { c.MaxSize, c.LinkPath = 0, "" }, "storage: MaxSize=0 must be above zero\nstorage: LinkPath=\"\" is not a path such as /files"},
+		{"negative cap", func(c *storage.Config) { c.MaxSize = -1 }, "storage: MaxSize=-1 must be above zero"},
+		{"empty link path", func(c *storage.Config) { c.LinkPath = "" }, `storage: LinkPath="" is not a path such as /files`},
+		{"relative link path", func(c *storage.Config) { c.LinkPath = "files" }, `storage: LinkPath="files" is not a path such as /files`},
+		{"slash link path", func(c *storage.Config) { c.LinkPath = "/" }, `storage: LinkPath="/" is not a path such as /files`},
+		{"trailing slash", func(c *storage.Config) { c.LinkPath = "/files/" }, `storage: LinkPath="/files/" is not a path such as /files`},
+		{"wildcard", func(c *storage.Config) { c.LinkPath = "/f/{x}" }, `storage: LinkPath="/f/{x}" is not a path such as /files`},
+		{"no dir", func(c *storage.Config) { c.Dir = "" }, `storage: Dir="" must be set`},
+		{"empty driver", func(c *storage.Config) { c.Driver = "" }, `storage: driver "" must be set`},
+		{"s3 not passed", func(c *storage.Config) { c.Driver = "s3" }, `storage: no driver s3: import _ "go.vel.build/velocity/storage/s3"`},
+		{"failing driver", func(c *storage.Config) { c.Driver, c.Bucket = "test-fail", "b" }, "storage: driver test-fail: no bucket"},
+		{"driver setting", func(c *storage.Config) { c.Driver = "test-fail" }, `storage: Bucket="" must be set`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := storage.DefaultConfig()
+			cfg.Driver = "local"
+			tt.edit(&cfg)
+			_, err := storage.New(t.Context(), cfg, nil)
+			if err == nil || err.Error() != tt.want {
+				t.Errorf("New = %v\nwant %s", err, tt.want)
+			}
+		})
+	}
+
+	// The driver opens with New's context: a done one stops it.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cfg := storage.DefaultConfig()
+	cfg.Driver, cfg.Bucket = "test-fail", "b"
+	if _, err := storage.New(ctx, cfg, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("New with a done ctx = %v", err)
+	}
+
+	// NewStore checks the rules and needs a store.
+	cfg = storage.DefaultConfig()
+	if _, err := storage.NewStore(cfg, nil, nil); err == nil || err.Error() != "storage: Store is nil" {
+		t.Errorf("NewStore(nil) = %v", err)
+	}
+
+	cfg.MaxSize = 0
+	if _, err := storage.NewStore(cfg, &fakeStore{}, nil); err == nil {
+		t.Error("NewStore with a zero cap succeeded")
+	}
+}
+
+// TestClose checks that Close closes the local folder, again too, and that
+// the next call opens it again.
+func TestClose(t *testing.T) {
+	for _, driver := range []string{"local", "memory"} {
+		f := newFiles(t, driver, nil)
+		if err := f.Close(); err != nil {
+			t.Fatalf("%s: Close before use = %v", driver, err)
+		}
+
+		if _, err := f.Put(t.Context(), "a", strings.NewReader("x")); err != nil {
+			t.Fatalf("%s: Put = %v", driver, err)
+		}
+
+		if err := f.Close(); err != nil {
+			t.Fatalf("%s: Close = %v", driver, err)
+		}
+
+		if _, err := f.Put(t.Context(), "b", strings.NewReader("y")); err != nil {
+			t.Errorf("%s: Put after Close = %v", driver, err)
+		}
+	}
+}
+
+// failDriver is a driver named test-fail whose Open fails.
+type failDriver struct{}
+
+// Name returns test-fail.
+func (failDriver) Name() string { return "test-fail" }
+
+// Open fails with ctx's error once it is done, a setting error without a
+// bucket, else a plain error.
+func (failDriver) Open(ctx context.Context, cfg storage.Config) (storage.Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if cfg.Bucket == "" {
+		return nil, config.Invalid("storage", "Bucket", cfg.Bucket, "must be set")
+	}
+
+	return nil, errors.New("no bucket")
+}
+
+// fakeDriver is a driver named test-fake that opens a fakeStore.
+type fakeDriver struct{}
+
+// Name returns test-fake.
+func (fakeDriver) Name() string { return "test-fake" }
+
+// Open returns a fakeStore with links of its own.
+func (fakeDriver) Open(context.Context, storage.Config) (storage.Store, error) {
+	return &fakeStore{url: "https://cdn.example/x"}, nil
+}
+
+// TestNew checks that New picks the driver Config.Driver names, that
+// Drivers lists the registered ones, and that a missing one names the package
+// to import.
+func TestNew(t *testing.T) {
+	// The named driver gives the store's own links.
+	cfg := storage.DefaultConfig()
+	cfg.Driver = "test-fake"
+	f, err := storage.New(t.Context(), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if u, err := f.URL(t.Context(), "a", time.Minute); u != "https://cdn.example/x" || err != nil {
+		t.Errorf("URL = %q, %v", u, err)
+	}
+
+	// The registry has the drivers the test binary registers.
+	if got := testkit.Imported("storage"); !slices.Equal(got, []string{"local", "memory", "test-closer", "test-fail", "test-fake", "test-nostore"}) {
+		t.Errorf("Drivers = %q", got)
+	}
+
+	// A name with no driver is ErrNoDriver.
+	cfg.Driver = "test-missing"
+	_, err = storage.New(t.Context(), cfg, nil)
+	if !errors.Is(err, storage.ErrNoDriver) || err.Error() != "storage: no driver test-missing: "+testkit.NoDriver("storage") {
+		t.Errorf("New without the driver = %v", err)
+	}
+}
+
+// fakeStore is a Store whose calls fail or answer as set.
+type fakeStore struct {
+	// err is what every call returns, when set.
+	err error
+	// url is what URL returns.
+	url string
+	// info is what Open returns.
+	info storage.Info
+	// data is what Open reads.
+	data []byte
+	// readErr fails each read of the opened file, when set.
+	readErr error
+}
+
+// Put drains r and returns err.
+func (s *fakeStore) Put(_ context.Context, _ string, r io.Reader, _ storage.Info) error {
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		return err
+	}
+
+	return s.err
+}
+
+// Open returns data and info, or err.
+func (s *fakeStore) Open(context.Context, string) (io.ReadSeekCloser, storage.Info, error) {
+	if s.err != nil {
+		return nil, storage.Info{}, s.err
+	}
+
+	if s.readErr != nil {
+		return failingReader{s.readErr}, s.info, nil
+	}
+
+	return readSeekNopCloser{bytes.NewReader(s.data)}, s.info, nil
+}
+
+// failingReader fails every read with err.
+type failingReader struct{ err error }
+
+// Read fails.
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+// Seek finds a 10-byte file.
+func (failingReader) Seek(off int64, whence int) (int64, error) {
+	if whence == io.SeekEnd {
+		return 10 + off, nil
+	}
+
+	return off, nil
+}
+
+// Close does nothing.
+func (failingReader) Close() error { return nil }
+
+// Delete returns err.
+func (s *fakeStore) Delete(context.Context, string) error { return s.err }
+
+// URL returns url, or err, or ErrNoLinks when url is empty.
+func (s *fakeStore) URL(context.Context, string, time.Duration) (string, error) {
+	if s.err != nil {
+		return "", s.err
+	}
+
+	if s.url == "" {
+		return "", storage.ErrNoLinks
+	}
+
+	return s.url, nil
+}
+
+// readSeekNopCloser adds a Close to a bytes.Reader.
+type readSeekNopCloser struct{ *bytes.Reader }
+
+// Close does nothing.
+func (readSeekNopCloser) Close() error { return nil }
+
+// TestPutOpenDelete checks the round trip on each driver.
+func TestPutOpenDelete(t *testing.T) {
+	for _, driver := range drivers {
+		t.Run(driver, func(t *testing.T) {
+			f := newFiles(t, driver, nil)
+			ctx := t.Context()
+
+			// Put sniffs the type and counts the bytes.
+			before := time.Now()
+			info, err := f.Put(ctx, "invoices/2026-0042.pdf", bytes.NewReader(pdfBytes))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if info.Key != "invoices/2026-0042.pdf" || info.Size != int64(len(pdfBytes)) || info.Type != "application/pdf" || info.Modified.Before(before) {
+				t.Errorf("Put = %+v", info)
+			}
+
+			// Open reads the same bytes and Info.
+			rc, got, err := f.Open(ctx, "invoices/2026-0042.pdf")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			data, _ := io.ReadAll(rc)
+			rc.Close()
+			if !bytes.Equal(data, pdfBytes) || got.Key != info.Key || got.Size != info.Size || got.Type != info.Type || got.Modified.IsZero() {
+				t.Errorf("Open = %q, %+v", data, got)
+			}
+
+			// A second Put replaces the file.
+			if _, err := f.Put(ctx, "invoices/2026-0042.pdf", bytes.NewReader(pngBytes)); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, got, _ := f.Open(ctx, "invoices/2026-0042.pdf"); got.Type != "image/png" || got.Size != int64(len(pngBytes)) {
+				t.Errorf("after replace Open = %+v", got)
+			}
+
+			// An empty file is fine.
+			if info, err := f.Put(ctx, "empty", strings.NewReader("")); err != nil || info.Size != 0 || info.Type != "text/plain; charset=utf-8" {
+				t.Errorf("Put empty = %+v, %v", info, err)
+			}
+
+			// Delete removes it, and again is not an error.
+			for range 2 {
+				if err := f.Delete(ctx, "invoices/2026-0042.pdf"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if _, _, err := f.Open(ctx, "invoices/2026-0042.pdf"); !errors.Is(err, storage.ErrNotFound) || !errors.Is(err, problem.NotFound) {
+				t.Errorf("Open after Delete = %v, want ErrNotFound", err)
+			}
+
+			// A missing key is not found.
+			if _, _, err := f.Open(ctx, "nope"); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("Open(nope) = %v", err)
+			}
+
+			// A bad key never reaches the store.
+			for _, call := range []func() error{
+				func() error { _, err := f.Put(ctx, "../x", strings.NewReader("x")); return err },
+				func() error { _, _, err := f.Open(ctx, "../x"); return err },
+				func() error { return f.Delete(ctx, "../x") },
+				func() error { _, err := f.URL(ctx, "../x", time.Minute); return err },
+				func() error {
+					return f.Serve(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), "../x")
+				},
+			} {
+				if err := call(); !errors.Is(err, storage.ErrKey) {
+					t.Errorf("call with ../x = %v, want ErrKey", err)
+				}
+			}
 		})
 	}
 }
 
-func testDriver(t *testing.T, driver Driver) {
-	// Test Put and Get
-	t.Run("PutAndGet", func(t *testing.T) {
-		content := []byte("Hello, World!")
-		err := driver.Put("test.txt", content)
-		if err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-
-		retrieved, err := driver.Get("test.txt")
-		if err != nil {
-			t.Fatalf("Get failed: %v", err)
-		}
-
-		if !bytes.Equal(content, retrieved) {
-			t.Errorf("Content mismatch: got %s, want %s", retrieved, content)
-		}
-	})
-
-	// Test Stream operations
-	t.Run("StreamOperations", func(t *testing.T) {
-		content := "Stream content test"
-		reader := strings.NewReader(content)
-
-		err := driver.PutStream("stream.txt", reader)
-		if err != nil {
-			t.Fatalf("PutStream failed: %v", err)
-		}
-
-		stream, err := driver.GetStream("stream.txt")
-		if err != nil {
-			t.Fatalf("GetStream failed: %v", err)
-		}
-		defer stream.Close()
-
-		buf := new(bytes.Buffer)
-		io.Copy(buf, stream)
-
-		if buf.String() != content {
-			t.Errorf("Stream content mismatch: got %s, want %s", buf.String(), content)
-		}
-	})
-
-	// Test Exists
-	t.Run("Exists", func(t *testing.T) {
-		driver.Put("exists.txt", []byte("exists"))
-
-		if !driver.Exists("exists.txt") {
-			t.Error("File should exist")
-		}
-
-		if driver.Exists("nonexistent.txt") {
-			t.Error("File should not exist")
-		}
-	})
-
-	// Test Copy
-	t.Run("Copy", func(t *testing.T) {
-		content := []byte("copy test")
-		driver.Put("original.txt", content)
-
-		err := driver.Copy("original.txt", "copy.txt")
-		if err != nil {
-			t.Fatalf("Copy failed: %v", err)
-		}
-
-		copied, err := driver.Get("copy.txt")
-		if err != nil {
-			t.Fatalf("Get copied file failed: %v", err)
-		}
-
-		if !bytes.Equal(content, copied) {
-			t.Error("Copied content doesn't match original")
-		}
-
-		// Original should still exist
-		if !driver.Exists("original.txt") {
-			t.Error("Original file should still exist after copy")
-		}
-	})
-
-	// Test Move
-	t.Run("Move", func(t *testing.T) {
-		content := []byte("move test")
-		driver.Put("tomove.txt", content)
-
-		err := driver.Move("tomove.txt", "moved.txt")
-		if err != nil {
-			t.Fatalf("Move failed: %v", err)
-		}
-
-		moved, err := driver.Get("moved.txt")
-		if err != nil {
-			t.Fatalf("Get moved file failed: %v", err)
-		}
-
-		if !bytes.Equal(content, moved) {
-			t.Error("Moved content doesn't match original")
-		}
-
-		// Original should not exist
-		if driver.Exists("tomove.txt") {
-			t.Error("Original file should not exist after move")
-		}
-	})
-
-	// Test Delete
-	t.Run("Delete", func(t *testing.T) {
-		driver.Put("delete1.txt", []byte("delete1"))
-		driver.Put("delete2.txt", []byte("delete2"))
-
-		err := driver.Delete("delete1.txt", "delete2.txt")
-		if err != nil {
-			t.Fatalf("Delete failed: %v", err)
-		}
-
-		if driver.Exists("delete1.txt") || driver.Exists("delete2.txt") {
-			t.Error("Files should be deleted")
-		}
-	})
-
-	// Test Size
-	t.Run("Size", func(t *testing.T) {
-		content := []byte("size test content")
-		driver.Put("size.txt", content)
-
-		size, err := driver.Size("size.txt")
-		if err != nil {
-			t.Fatalf("Size failed: %v", err)
-		}
-
-		if size != int64(len(content)) {
-			t.Errorf("Size mismatch: got %d, want %d", size, len(content))
-		}
-	})
-
-	// Test LastModified
-	t.Run("LastModified", func(t *testing.T) {
-		// Add tolerance for filesystem timestamp precision (some FS have 1s resolution)
-		before := time.Now().Add(-1 * time.Second)
-		driver.Put("modified.txt", []byte("modified"))
-		after := time.Now().Add(1 * time.Second)
-
-		modified, err := driver.LastModified("modified.txt")
-		if err != nil {
-			t.Fatalf("LastModified failed: %v", err)
-		}
-
-		if modified.Before(before) || modified.After(after) {
-			t.Errorf("Modified time out of range: %v (should be between %v and %v)",
-				modified, before, after)
-		}
-	})
-
-	// Test MimeType
-	t.Run("MimeType", func(t *testing.T) {
-		// JPEG magic bytes
-		jpegContent := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}
-		driver.Put("image.jpg", jpegContent)
-
-		mimeType, err := driver.MimeType("image.jpg")
-		if err != nil {
-			t.Fatalf("MimeType failed: %v", err)
-		}
-
-		if !strings.Contains(mimeType, "jpeg") && !strings.Contains(mimeType, "jpg") {
-			t.Errorf("Unexpected mime type for JPEG: %s", mimeType)
-		}
-	})
-
-	// Test Directory operations
-	t.Run("DirectoryOperations", func(t *testing.T) {
-		// Create files in different directories
-		driver.Put("dir1/file1.txt", []byte("file1"))
-		driver.Put("dir1/file2.txt", []byte("file2"))
-		driver.Put("dir1/subdir/file3.txt", []byte("file3"))
-		driver.Put("dir2/file4.txt", []byte("file4"))
-
-		// Test Files (non-recursive)
-		files, err := driver.Files("dir1")
-		if err != nil {
-			t.Fatalf("Files failed: %v", err)
-		}
-
-		if len(files) != 2 {
-			t.Errorf("Expected 2 files in dir1, got %d: %v", len(files), files)
-		}
-
-		// Test AllFiles (recursive)
-		allFiles, err := driver.AllFiles("dir1")
-		if err != nil {
-			t.Fatalf("AllFiles failed: %v", err)
-		}
-
-		if len(allFiles) != 3 {
-			t.Errorf("Expected 3 files in dir1 (recursive), got %d: %v", len(allFiles), allFiles)
-		}
-
-		// Test Directories
-		dirs, err := driver.Directories("")
-		if err != nil {
-			t.Fatalf("Directories failed: %v", err)
-		}
-
-		// Should have at least dir1 and dir2
-		if len(dirs) < 2 {
-			t.Errorf("Expected at least 2 directories, got %d: %v", len(dirs), dirs)
-		}
-
-		// Test DeleteDirectory
-		err = driver.DeleteDirectory("dir1")
-		if err != nil {
-			t.Fatalf("DeleteDirectory failed: %v", err)
-		}
-
-		// Files in dir1 should be gone
-		if driver.Exists("dir1/file1.txt") {
-			t.Error("Files in deleted directory should not exist")
-		}
-	})
-
-	// Cleanup
-	driver.Delete("test.txt", "stream.txt", "exists.txt", "copy.txt",
-		"moved.txt", "size.txt", "modified.txt", "image.jpg")
-	driver.DeleteDirectory("dir2")
+// errReader yields data, then fails with err.
+type errReader struct {
+	// data comes first.
+	data []byte
+	// err comes after.
+	err error
 }
 
-// TestMemoryDriverQuota tests memory driver quota enforcement
-func TestMemoryDriverQuota(t *testing.T) {
-	driver := NewMemoryDriver(DiskConfig{
-		Driver:  "memory",
-		MaxSize: 1024, // 1KB limit
-	})
-
-	// Should succeed
-	smallContent := make([]byte, 500)
-	err := driver.Put("small.txt", smallContent)
-	if err != nil {
-		t.Fatalf("Put small file failed: %v", err)
+// Read returns data, then err.
+func (r *errReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
 	}
 
-	// Should fail - would exceed quota
-	largeContent := make([]byte, 600)
-	err = driver.Put("large.txt", largeContent)
-	if err != ErrQuotaExceeded {
-		t.Errorf("Expected quota exceeded error, got: %v", err)
-	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
 
-	// Replace small file with larger one should fail if it exceeds quota
-	largerContent := make([]byte, 1100) // This would exceed the 1024 limit
-	err = driver.Put("small.txt", largerContent)
-	if err != ErrQuotaExceeded {
-		t.Errorf("Expected quota exceeded error when replacing, got: %v", err)
-	}
-
-	// But replacing with a file that fits should work
-	fitContent := make([]byte, 900)
-	err = driver.Put("small.txt", fitContent)
-	if err != nil {
-		t.Errorf("Expected no error when replacing within quota, got: %v", err)
-	}
+	return n, nil
 }
 
-// TestConcurrentAccess tests thread safety
-func TestConcurrentAccess(t *testing.T) {
-	driver := NewMemoryDriver(DiskConfig{
-		Driver:  "memory",
-		MaxSize: 10 * 1024 * 1024,
-	})
+// TestPartialWrite checks that a write that fails partway leaves no file
+// and no temporary file, and keeps the old file whole.
+func TestPartialWrite(t *testing.T) {
+	for _, driver := range drivers {
+		t.Run(driver, func(t *testing.T) {
+			cfg := storage.DefaultConfig()
+			cfg.Driver = driver
+			cfg.Dir = t.TempDir()
+			f, err := storage.New(t.Context(), cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	var wg sync.WaitGroup
-	errors := make(chan error, 100)
+			ctx := t.Context()
+			boom := errors.New("boom")
 
-	// Concurrent writes
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for j := 0; j < 10; j++ {
-				path := filepath.Join("concurrent", string(rune('0'+id)), "file.txt")
-				content := []byte(strings.Repeat(string(rune('A'+id)), 100))
-				if err := driver.Put(path, content); err != nil {
-					errors <- err
+			// A source that fails before its first 512 bytes stores nothing.
+			if _, err := f.Put(ctx, "a/new", &errReader{data: []byte("abc"), err: boom}); !errors.Is(err, boom) {
+				t.Errorf("Put = %v, want boom", err)
+			}
+
+			// A source cut off with io.ErrUnexpectedEOF, inside the sniffed head
+			// or after it, is a failure, never a short file.
+			for _, n := range []int{3, 600, 100 << 10} {
+				src := &errReader{data: bytes.Repeat([]byte("c"), n), err: io.ErrUnexpectedEOF}
+				if _, err := f.Put(ctx, "a/cut", src); !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("Put cut off after %d bytes = %v", n, err)
+				}
+
+				if _, _, err := f.Open(ctx, "a/cut"); !errors.Is(err, storage.ErrNotFound) {
+					t.Errorf("Open after a cut-off Put of %d bytes = %v", n, err)
 				}
 			}
-		}(i)
-	}
 
-	// Concurrent reads. No sleep to let writes "win" first — we're exercising
-	// concurrent safety, not ordering. Reads that arrive before any matching
-	// write just miss and drop the err (they're already ignored below).
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for j := 0; j < 10; j++ {
-				path := filepath.Join("concurrent", string(rune('0'+id)), "file.txt")
-				driver.Get(path) // Ignore errors for non-existent files
+			// A new key that fails partway is not there.
+			src := &errReader{data: bytes.Repeat([]byte("x"), 100<<10), err: boom}
+			if _, err := f.Put(ctx, "a/new", src); !errors.Is(err, boom) {
+				t.Errorf("Put = %v, want boom", err)
 			}
-		}(i)
-	}
 
-	wg.Wait()
-	close(errors)
+			if _, _, err := f.Open(ctx, "a/new"); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("Open after failed Put = %v", err)
+			}
 
-	// Check for errors
-	for err := range errors {
-		t.Errorf("Concurrent operation failed: %v", err)
-	}
-}
+			// A failed replace keeps the old file.
+			if _, err := f.Put(ctx, "a/old", bytes.NewReader(pngBytes)); err != nil {
+				t.Fatal(err)
+			}
 
-// TestManager tests the storage manager
-func TestManager(t *testing.T) {
-	// Create test directories
-	testDir1 := filepath.Join(os.TempDir(), "velocity-storage-test1")
-	testDir2 := filepath.Join(os.TempDir(), "velocity-storage-test2")
-	os.RemoveAll(testDir1)
-	os.RemoveAll(testDir2)
-	defer os.RemoveAll(testDir1)
-	defer os.RemoveAll(testDir2)
+			src = &errReader{data: bytes.Repeat([]byte("y"), 100<<10), err: boom}
+			if _, err := f.Put(ctx, "a/old", src); !errors.Is(err, boom) {
+				t.Errorf("Put = %v, want boom", err)
+			}
 
-	config := Config{
-		Default: "local",
-		Disks: map[string]DiskConfig{
-			"local": {
-				Driver: "local",
-				Root:   testDir1,
-			},
-			"backup": {
-				Driver: "local",
-				Root:   testDir2,
-			},
-			"memory": {
-				Driver:  "memory",
-				MaxSize: 1024 * 1024,
-			},
-		},
-	}
+			rc, _, err := f.Open(ctx, "a/old")
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	manager := NewManager(config)
-	err := manager.Configure(config)
-	if err != nil {
-		t.Fatalf("Failed to configure manager: %v", err)
-	}
+			data, _ := io.ReadAll(rc)
+			rc.Close()
+			if !bytes.Equal(data, pngBytes) {
+				t.Errorf("old file changed to %d bytes", len(data))
+			}
 
-	// Test default disk
-	defaultDisk, err := manager.Default()
-	if err != nil {
-		t.Fatalf("Default disk error: %v", err)
-	}
+			// A cancelled context stops the write.
+			cctx, cancel := context.WithCancel(ctx)
+			cancel()
+			if _, err := f.Put(cctx, "a/cancelled", bytes.NewReader(bytes.Repeat([]byte("z"), 4096))); !errors.Is(err, context.Canceled) {
+				t.Errorf("Put with a cancelled context = %v", err)
+			}
 
-	// Write to default disk
-	err = defaultDisk.Put("test.txt", []byte("default disk"))
-	if err != nil {
-		t.Fatalf("Failed to write to default disk: %v", err)
-	}
-
-	// Test specific disk
-	backupDisk, err := manager.Disk("backup")
-	if err != nil {
-		t.Fatalf("Backup disk error: %v", err)
-	}
-
-	err = backupDisk.Put("backup.txt", []byte("backup disk"))
-	if err != nil {
-		t.Fatalf("Failed to write to backup disk: %v", err)
-	}
-
-	// Verify files are in different locations
-	if _, err := os.Stat(filepath.Join(testDir1, "test.txt")); err != nil {
-		t.Error("File not found in default disk location")
-	}
-
-	if _, err := os.Stat(filepath.Join(testDir2, "backup.txt")); err != nil {
-		t.Error("File not found in backup disk location")
-	}
-
-	// Test switching default
-	err = manager.SetDefault("memory")
-	if err != nil {
-		t.Fatalf("Failed to set default: %v", err)
-	}
-
-	newDefault, err := manager.Default()
-	if err != nil {
-		t.Fatalf("Default disk error after SetDefault: %v", err)
-	}
-	err = newDefault.Put("memory.txt", []byte("memory disk"))
-	if err != nil {
-		t.Fatalf("Failed to write to memory disk: %v", err)
-	}
-
-	// Memory file shouldn't exist on filesystem
-	if _, err := os.Stat(filepath.Join(testDir1, "memory.txt")); err == nil {
-		t.Error("Memory file shouldn't exist on filesystem")
+			// On disk only the old file is left: no temporary files.
+			if driver == "local" {
+				if got := listDir(t, cfg.Dir); !slices.Equal(got, []string{"a", "a/old"}) {
+					t.Errorf("files on disk = %v", got)
+				}
+			}
+		})
 	}
 }
 
-// TestManagerAPI tests the manager storage API using instances
-func TestManagerAPI(t *testing.T) {
-	// Configure test storage
-	testDir := filepath.Join(os.TempDir(), "velocity-storage-global-test")
-	os.RemoveAll(testDir)
-	defer os.RemoveAll(testDir)
+// listDir returns every path under dir, relative and slash-separated.
+func listDir(t *testing.T, dir string) []string {
+	t.Helper()
+	var got []string
+	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 
-	config := Config{
-		Default: "test",
-		Disks: map[string]DiskConfig{
-			"test": {
-				Driver: "local",
-				Root:   testDir,
-			},
-		},
-	}
+		if p != dir {
+			rel, _ := filepath.Rel(dir, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
 
-	manager := NewManager(config)
-	err := manager.Configure(config)
-	if err != nil {
-		t.Fatalf("Failed to configure storage: %v", err)
-	}
-
-	d, err := manager.Default()
-	if err != nil {
-		t.Fatalf("Default disk error: %v", err)
-	}
-
-	// Test Put
-	err = d.Put("global.txt", []byte("global content"))
-	if err != nil {
-		t.Fatalf("Put failed: %v", err)
-	}
-
-	// Test Get
-	content, err := d.Get("global.txt")
-	if err != nil {
-		t.Fatalf("Get failed: %v", err)
-	}
-
-	if string(content) != "global content" {
-		t.Errorf("Content mismatch: got %s, want global content", content)
-	}
-
-	// Test Exists
-	if !d.Exists("global.txt") {
-		t.Error("File should exist")
-	}
-
-	// Test Delete
-	err = d.Delete("global.txt")
-	if err != nil {
-		t.Fatalf("Delete failed: %v", err)
-	}
-
-	if d.Exists("global.txt") {
-		t.Error("File should be deleted")
-	}
-
-	// Test accessing specific disk
-	testDisk, err := manager.Disk("test")
-	if err != nil {
-		t.Fatalf("Test disk error: %v", err)
-	}
-
-	err = testDisk.Put("disk.txt", []byte("disk content"))
-	if err != nil {
-		t.Fatalf("Disk Put failed: %v", err)
-	}
-}
-
-// BenchmarkPut benchmarks Put operations
-func BenchmarkPut(b *testing.B) {
-	driver := NewMemoryDriver(DiskConfig{
-		Driver:  "memory",
-		MaxSize: 100 * 1024 * 1024,
+		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	content := []byte("benchmark content")
+	return got
+}
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		path := strings.ReplaceAll(filepath.Join("bench", "file.txt"), "\\", "/")
-		driver.Put(path, content)
+// TestConcurrentPut checks that writers racing on one key leave one whole
+// file, and readers only ever see a whole file.
+func TestConcurrentPut(t *testing.T) {
+	for _, driver := range drivers {
+		t.Run(driver, func(t *testing.T) {
+			f := newFiles(t, driver, nil)
+			ctx := t.Context()
+			const size = 256 << 10
+			if _, err := f.Put(ctx, "k", bytes.NewReader(bytes.Repeat([]byte{'0'}, size))); err != nil {
+				t.Fatal(err)
+			}
+
+			// whole reports whether data is one writer's bytes, all of them.
+			whole := func(data []byte) bool {
+				return len(data) == size && bytes.Count(data, data[:1]) == size
+			}
+
+			var wg sync.WaitGroup
+			errs := make([]error, 16)
+			for i := range 8 {
+				wg.Go(func() {
+					_, errs[i] = f.Put(ctx, "k", bytes.NewReader(bytes.Repeat([]byte{byte('a' + i)}, size)))
+				})
+				wg.Go(func() {
+					rc, _, err := f.Open(ctx, "k")
+					if err != nil {
+						errs[8+i] = err
+						return
+					}
+					defer rc.Close()
+
+					if data, _ := io.ReadAll(rc); !whole(data) {
+						errs[8+i] = fmt.Errorf("reader saw %d bytes, not one whole file", len(data))
+					}
+				})
+			}
+
+			wg.Wait()
+			if err := errors.Join(errs...); err != nil {
+				t.Fatal(err)
+			}
+
+			rc, _, err := f.Open(ctx, "k")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rc.Close()
+
+			if data, _ := io.ReadAll(rc); !whole(data) {
+				t.Error("final file is not one whole write")
+			}
+		})
 	}
 }
 
-// BenchmarkGet benchmarks Get operations
-func BenchmarkGet(b *testing.B) {
-	driver := NewMemoryDriver(DiskConfig{
-		Driver:  "memory",
-		MaxSize: 100 * 1024 * 1024,
-	})
+// closerStore is a fakeStore with a Close method that counts its calls.
+type closerStore struct {
+	fakeStore
+	closes int
+}
 
-	content := []byte("benchmark content")
-	path := "bench/file.txt"
-	driver.Put(path, content)
+func (c *closerStore) Close() error {
+	c.closes++
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		driver.Get(path)
+	return nil
+}
+
+// opened is the store the test-closer driver opens.
+var opened = &closerStore{}
+
+// storeDriver is a driver whose Open returns store.
+type storeDriver struct {
+	name  string
+	store storage.Store
+}
+
+func (d storeDriver) Name() string { return d.name }
+
+func (d storeDriver) Open(context.Context, storage.Config) (storage.Store, error) {
+	return d.store, nil
+}
+
+// TestCloseOwner checks that Close closes a store New opened, and leaves a
+// store given to NewStore open: the app closes that one.
+func TestCloseOwner(t *testing.T) {
+	opened.closes = 0
+	cfg := storage.DefaultConfig()
+	cfg.Driver = "test-closer"
+	f, err := storage.New(t.Context(), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Close(); err != nil || opened.closes != 1 {
+		t.Errorf("Close = %v after %d closes, want nil after 1", err, opened.closes)
+	}
+
+	// The app closes a store it gave NewStore.
+	given := &closerStore{}
+	g, err := storage.NewStore(cfg, given, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := g.Close(); err != nil || given.closes != 0 {
+		t.Errorf("Close of a NewStore store = %v after %d closes, want nil after 0", err, given.closes)
+	}
+
+	// A driver that opens no store is refused.
+	cfg.Driver = "test-nostore"
+	if _, err := storage.New(t.Context(), cfg, nil); err == nil || err.Error() != "storage: Store is nil" {
+		t.Errorf("New with a driver that opens no store = %v", err)
 	}
 }

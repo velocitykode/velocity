@@ -1,91 +1,53 @@
 package mail
 
 import (
-	"context"
-	"encoding/json"
 	"time"
 
-	"github.com/velocitykode/velocity/contract"
-	"github.com/velocitykode/velocity/internal/eventemit"
-	"github.com/velocitykode/velocity/internal/eventmeta"
+	"go.vel.build/velocity/internal/probe"
 )
 
-// MailSent is dispatched after an email is sent successfully
-type MailSent struct {
-	contract.EventMeta
-	To       []string
-	Subject  string
-	Channel  string
+// Sending is the before event of a Send that passed its checks. A
+// listener's error stops it and comes back from Send, so a staging app can
+// refuse every domain but its own.
+type Sending struct {
+	// Domains are the recipients' domains, lower case, sorted, each once.
+	Domains []string
+	// Recipients counts To, Cc and Bcc.
+	Recipients int
+	// Bytes is the built message's size.
+	Bytes int
+}
+
+// Sent is the after event of a send the store took.
+type Sent struct {
+	// Driver names the store's driver.
+	Driver string
+	// Recipients counts To, Cc and Bcc.
+	Recipients int
+	// Bytes is the message's size.
+	Bytes int
+	// Duration is how long the send took.
 	Duration time.Duration
 }
 
-// Name returns the event name
-func (e *MailSent) Name() string {
-	return "mail.completed"
-}
-
-// MailFailed is dispatched when an email fails to send
-type MailFailed struct {
-	contract.EventMeta
-	To       []string
-	Subject  string
-	Channel  string
-	Err      error
+// Failed is the after event of a send that failed after its checks.
+type Failed struct {
+	// Driver names the store's driver.
+	Driver string
+	// Stage is where it failed: connect, tls, auth, mail, rcpt or data, or
+	// send for a store that does not say.
+	Stage string
+	// Code is the SMTP reply code; 0 when there was none.
+	Code int
+	// Kind is how it failed: error, timeout or canceled, never the message.
+	Kind string
+	// Duration is how long the send took.
 	Duration time.Duration
 }
 
-// Name returns the event name
-func (e *MailFailed) Name() string {
-	return "mail.failed"
-}
-
-// MarshalJSON encodes the event with Err as its text.
-func (e MailFailed) MarshalJSON() ([]byte, error) {
-	type fields MailFailed
-	return json.Marshal(struct {
-		fields
-		Err string `json:",omitempty"`
-	}{fields(e), eventmeta.ErrorText(e.Err)})
-}
-
-// UnmarshalJSON decodes the event's JSON form: Err becomes an error with
-// the encoded text.
-func (e *MailFailed) UnmarshalJSON(data []byte) error {
-	type fields MailFailed
-	v := struct {
-		*fields
-		Err string `json:",omitempty"`
-	}{fields: (*fields)(e)}
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	e.Err = eventmeta.TextError(v.Err)
-	return nil
-}
-
-// dispatchMailSent dispatches a MailSent event
-func dispatchMailSent(events *eventemit.Emitter, ctx context.Context, to []string, subject, channel string, duration time.Duration) {
-	events.EmitBuilt(ctx, func() any {
-		return &MailSent{
-			EventMeta: eventmeta.Current(ctx),
-			To:        to,
-			Subject:   subject,
-			Channel:   channel,
-			Duration:  duration,
-		}
-	})
-}
-
-// dispatchMailFailed dispatches a MailFailed event
-func dispatchMailFailed(events *eventemit.Emitter, ctx context.Context, to []string, subject, channel string, err error, duration time.Duration) {
-	events.EmitBuilt(ctx, func() any {
-		return &MailFailed{
-			EventMeta: eventmeta.Current(ctx),
-			To:        to,
-			Subject:   subject,
-			Channel:   channel,
-			Err:       err,
-			Duration:  duration,
-		}
-	})
-}
+// The mail event points.
+var (
+	sending = probe.NewBefore[Sending]()
+	sent    = probe.NewAfter[Sent](nil)
+	failed  = probe.NewAfter[Failed](nil)
+)

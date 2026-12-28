@@ -2,146 +2,89 @@ package cache
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
-	"github.com/velocitykode/velocity/contract"
-	"github.com/velocitykode/velocity/internal/eventmeta"
+	"go.vel.build/velocity/internal/probe"
 )
 
-// Each cache event records its operation as a span of its own under the
-// caller's span (a root span when ctx carries no trace): SpanID is the
-// operation's span and ParentID the caller's, per trace.ChildSpanIDs.
-
-// CacheHit is dispatched when a cache lookup finds the key
-type CacheHit struct {
-	contract.EventMeta
-	Key   string
-	Store string
+// Write is the before event of a Set or a Delete on a space. A listener's
+// error stops the write and comes back from the call.
+type Write struct {
+	// Space is the space's name.
+	Space string
+	// Op is set or delete.
+	Op string
+	// Key is the key within the space.
+	Key string
 }
 
-// Name returns the event name
-func (e *CacheHit) Name() string {
-	return "cache.hit"
+// Hit is the after event of a Get that found its key.
+type Hit struct {
+	// Space is the space's name.
+	Space string
+	// Duration is how long the Get took.
+	Duration time.Duration
 }
 
-// CacheMiss is dispatched when a cache lookup does not find the key
-type CacheMiss struct {
-	contract.EventMeta
-	Key   string
-	Store string
+// Missed is the after event of a Get that did not find its key.
+type Missed struct {
+	// Space is the space's name.
+	Space string
+	// Duration is how long the Get took.
+	Duration time.Duration
 }
 
-// Name returns the event name
-func (e *CacheMiss) Name() string {
-	return "cache.missed"
+// Wrote is the after event of a Set or a Delete that succeeded.
+type Wrote struct {
+	// Space is the space's name.
+	Space string
+	// Op is set or delete.
+	Op string
+	// Duration is how long it took.
+	Duration time.Duration
 }
 
-// CacheWritten is dispatched when a value is written to the cache
-type CacheWritten struct {
-	contract.EventMeta
-	Key   string
-	Store string
-	TTL   time.Duration // 0 means forever
-}
+// The cache event points.
+var (
+	writeCheck = probe.NewBefore[Write]()
+	hit        = probe.NewAfter[Hit](nil)
+	missed     = probe.NewAfter[Missed](nil)
+	wrote      = probe.NewAfter[Wrote](nil)
+)
 
-// Name returns the event name
-func (e *CacheWritten) Name() string {
-	return "cache.written"
-}
-
-// CacheForgotten is dispatched when a key is removed from the cache
-type CacheForgotten struct {
-	contract.EventMeta
-	Key   string
-	Store string
-}
-
-// Name returns the event name
-func (e *CacheForgotten) Name() string {
-	return "cache.forgotten"
-}
-
-// CacheOperationFailed is dispatched when a cache operation fails
-type CacheOperationFailed struct {
-	contract.EventMeta
-	Store string
-	Op    string // "put", "put_many", "add", "forget", "flush", "increment", "decrement"
-	Key   string
-	Err   error
-}
-
-// Name returns the event name
-func (e *CacheOperationFailed) Name() string {
-	return "cache.operation.failed"
-}
-
-// MarshalJSON encodes the event with Err as its text.
-func (e CacheOperationFailed) MarshalJSON() ([]byte, error) {
-	type fields CacheOperationFailed
-	return json.Marshal(struct {
-		fields
-		Err string `json:",omitempty"`
-	}{fields(e), eventmeta.ErrorText(e.Err)})
-}
-
-// UnmarshalJSON decodes the event's JSON form: Err becomes an error with
-// the encoded text.
-func (e *CacheOperationFailed) UnmarshalJSON(data []byte) error {
-	type fields CacheOperationFailed
-	v := struct {
-		*fields
-		Err string `json:",omitempty"`
-	}{fields: (*fields)(e)}
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
+// checkWrite runs the Write listeners for op on key of s.
+func (s *Space) checkWrite(ctx context.Context, op, key string) error {
+	if !writeCheck.On() {
+		return nil
 	}
-	e.Err = eventmeta.TextError(v.Err)
-	return nil
+
+	return writeCheck.Check(ctx, Write{Space: s.name, Op: op, Key: key})
 }
 
-// The dispatch helpers build their event, span ids included, only when a
-// dispatcher is installed (eventemit.Emitter.EmitBuilt).
+// since returns the time now when a listener waits for an after event of
+// the cache, else the zero time.
+func since() time.Time {
+	if hit.On() || missed.On() || wrote.On() {
+		return time.Now()
+	}
 
-// dispatchCacheHit dispatches a CacheHit event
-func (m *Manager) dispatchCacheHit(ctx context.Context, key, store string) {
-	m.events.EmitBuilt(ctx, func() any {
-		return &CacheHit{EventMeta: eventmeta.Child(ctx), Key: key, Store: store}
-	})
+	return time.Time{}
 }
 
-// dispatchCacheMiss dispatches a CacheMiss event
-func (m *Manager) dispatchCacheMiss(ctx context.Context, key, store string) {
-	m.events.EmitBuilt(ctx, func() any {
-		return &CacheMiss{EventMeta: eventmeta.Child(ctx), Key: key, Store: store}
-	})
+// got emits Hit or Missed for a Get on s that started at start.
+func (s *Space) got(ctx context.Context, start time.Time, ok bool, err error) {
+	switch {
+	case err != nil:
+	case ok && hit.On():
+		hit.Emit(ctx, Hit{Space: s.name, Duration: time.Since(start)})
+	case !ok && missed.On():
+		missed.Emit(ctx, Missed{Space: s.name, Duration: time.Since(start)})
+	}
 }
 
-// dispatchCacheWritten dispatches a CacheWritten event
-func (m *Manager) dispatchCacheWritten(ctx context.Context, key, store string, ttl time.Duration) {
-	m.events.EmitBuilt(ctx, func() any {
-		return &CacheWritten{EventMeta: eventmeta.Child(ctx), Key: key, Store: store, TTL: ttl}
-	})
-}
-
-// dispatchCacheForgotten dispatches a CacheForgotten event
-func (m *Manager) dispatchCacheForgotten(ctx context.Context, key, store string) {
-	m.events.EmitBuilt(ctx, func() any {
-		return &CacheForgotten{EventMeta: eventmeta.Child(ctx), Key: key, Store: store}
-	})
-}
-
-// dispatchCacheOperationFailed dispatches a CacheOperationFailed event for a
-// failed store operation. op is one of the lowercase verbs documented on
-// CacheOperationFailed; key is empty for keyless operations (flush).
-func (m *Manager) dispatchCacheOperationFailed(ctx context.Context, store, op, key string, opErr error) {
-	m.events.EmitBuilt(ctx, func() any {
-		return &CacheOperationFailed{
-			EventMeta: eventmeta.Child(ctx),
-			Store:     store,
-			Op:        op,
-			Key:       key,
-			Err:       opErr,
-		}
-	})
+// wroteKey emits Wrote for op on s that started at start, when it worked.
+func (s *Space) wroteKey(ctx context.Context, op string, start time.Time, err error) {
+	if err == nil && wrote.On() {
+		wrote.Emit(ctx, Wrote{Space: s.name, Op: op, Duration: time.Since(start)})
+	}
 }

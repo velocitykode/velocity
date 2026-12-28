@@ -1,180 +1,507 @@
+// Package cache keeps values for a while, and counts things in a window.
+//
+// New opens the cache Config.Driver names, from the drivers the program
+// imports; there is no default driver. Space gives each feature its own
+// keys:
+//
+//	import _ "go.vel.build/velocity/cache/memory"
+//
+//	cfg := cache.DefaultConfig()
+//	cfg.Driver = "memory"
+//	c, err := cache.New(ctx, cfg)
+//	reports := c.Space("reports")
+//	err = reports.Set(ctx, "daily", data, 10*time.Minute)
+//	data, ok, err := reports.Get(ctx, "daily")
+//
+// Two drivers come with the package: cache/memory keeps values in the
+// process, bounded by MaxBytes, and cache/redis speaks the Redis protocol to
+// a server every instance shares. Each package doc says how its counts hold
+// up under a flood. Another driver plugs in through Register, or a Store
+// through NewStore.
+//
+// Keys and values never appear in an error, and the package writes no logs.
 package cache
 
 import (
+	"bytes"
+	"cmp"
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
 	"time"
 
-	"github.com/velocitykode/velocity/contract"
-	"github.com/velocitykode/velocity/internal/errchain"
+	"go.vel.build/velocity/config"
+	"go.vel.build/velocity/internal/probe"
+	"go.vel.build/velocity/internal/registry"
+	"go.vel.build/velocity/problem"
 )
 
-// GetAs retrieves a value from the store and returns it typed as T. It bridges
-// the type-fidelity gap between drivers: the in-memory store keeps live Go
-// values and returns the concrete type directly, while the serializing stores
-// (redis, file) round-trip values through JSON and therefore hand back decoded
-// shapes -- map[string]interface{} for a struct, float64 for an integer. GetAs
-// returns T regardless of driver:
-//
-//   - if the stored value is already a T (memory, or a builtin match), it is
-//     returned as-is, with no re-encoding;
-//   - otherwise the JSON-decoded value is re-encoded and decoded into T, so a
-//     struct stored on redis/file comes back as the concrete struct and an
-//     integer comes back as the requested integer type.
-//
-// Returns (zero, false) on a miss or when the stored value cannot be converted
-// to T.
-//
-// Precision caveat: on the serializing drivers (redis, file) GetCtx decodes JSON
-// numbers into float64 before GetAs runs, so an integer larger than 2^53 stored
-// on those drivers may already have lost precision by the time GetAs re-decodes
-// it -- GetAs cannot recover bits that JSON decoding dropped. The in-memory
-// store keeps the exact value, so GetAs[int64] there is exact. If you need exact
-// large integers on a serializing driver, store them as a string and parse on
-// read.
-//
-// Go 1.26 method generics have not shipped, so this is a package-level function
-// rather than a Store method (same shape as RememberT).
-func GetAs[T any](store Store, key string) (T, bool) {
-	return GetAsWithContext[T](context.Background(), store, key)
+// Config is the cache's settings. New refuses a zero field it needs.
+type Config struct {
+	// Driver names the driver New opens, such as memory or redis.
+	Driver string
+	// URL is the shared server, such as rediss://user:password@host:6379/0,
+	// for the redis driver. It can hold a password, so it prints as [secret].
+	URL config.Secret
+	// Prefix starts every key. Two apps on one server each set their own.
+	Prefix string
+	// TTL is how long a value lives when the caller passes 0.
+	TTL time.Duration
+	// MaxBytes bounds the memory driver: keys, values, counts and a fixed
+	// cost per entry. Counts get an eighth of it, values the rest. The
+	// memory driver needs at least 4256, room for one entry and one count
+	// of a one-byte prefix, space and key; longer keys need more.
+	MaxBytes int64
 }
 
-// GetAsWithContext is the ctx-aware counterpart of GetAs, threading ctx through
-// to the store's GetCtx.
-func GetAsWithContext[T any](ctx context.Context, store Store, key string) (T, bool) {
-	var zero T
-	v, ok := store.GetCtx(ctx, key)
-	if !ok {
-		return zero, false
-	}
-	// Fast path: already the concrete type (memory driver, or a builtin that
-	// survived JSON as T such as string/bool).
-	if typed, ok := v.(T); ok {
-		return typed, true
-	}
-	// Slow path: re-encode the JSON-decoded shape into the concrete T.
-	data, err := json.Marshal(v)
-	if err != nil {
-		return zero, false
-	}
-	var out T
-	if err := json.Unmarshal(data, &out); err != nil {
-		return zero, false
-	}
-	return out, true
+// DefaultConfig returns prefix cache, a 1h TTL and 64 MiB. It names no
+// driver: the app sets Driver.
+func DefaultConfig() Config {
+	return Config{Prefix: "cache", TTL: time.Hour, MaxBytes: 64 << 20}
 }
 
-// Cache defines the interface for cache operations. Canonical declaration
-// lives in the stdlib-only contract leaf; this alias keeps the cache API
-// byte-identical for existing callers.
-type Cache = contract.Cache
-
-// Store represents a cache store with a prefix. Canonical declaration lives
-// in the contract leaf as CacheStore.
-//
-// TTL contract: across every Store method that takes a ttl (PutCtx, AddCtx,
-// PutManyCtx), ttl > 0 sets an expiration that far ahead and ttl <= 0 stores
-// the value forever -- never an already-expired entry. ForeverCtx is the
-// explicit forever form. Enforced by cachetest.
-//
-// Implementations must pass cachetest.RunStoreContractTests. Stores that
-// additionally implement drivers.Locker must pass
-// cachetest.RunLockerContractTests. See cachetest for the executable
-// specification.
-type Store = contract.CacheStore
-
-// ContextStore is a deprecated alias for Store. The ctx-aware methods that
-// previously lived on this extension interface have been promoted into Store
-// itself; all drivers now satisfy ContextStore by satisfying Store. Kept for
-// one release so existing type assertions keep compiling.
-//
-// Deprecated: use Store directly; every Store now exposes the Ctx-suffixed
-// methods.
-type ContextStore = Store
-
-// Driver types
-const (
-	DriverMemory   = "memory"
-	DriverFile     = "file"
-	DriverRedis    = "redis"
-	DriverDatabase = "database"
-)
-
-// RememberEable is the minimal surface RememberT needs from a cache target.
-// *Manager satisfies it through its RememberE method.
-type RememberEable interface {
-	RememberE(key string, ttl time.Duration, callback func() (interface{}, error)) (interface{}, error)
+// Store is a driver: where the bytes live. Every key it sees already has
+// the prefix and the space name.
+type Store interface {
+	// Get returns the value for key and whether it was there.
+	Get(ctx context.Context, key string) ([]byte, bool, error)
+	// Set writes value for key until ttl passes.
+	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	// Delete removes key. Deleting a missing key is not an error.
+	Delete(ctx context.Context, key string) error
+	// Incr adds one to key and returns the new count. The first Incr
+	// starts the window; the key ends when the window does.
+	Incr(ctx context.Context, key string, window time.Duration) (int64, error)
 }
 
-// RememberEContextable is the ctx-aware counterpart of RememberEable.
-// *Manager satisfies it through its RememberEWithContext method.
-type RememberEContextable interface {
-	RememberEWithContext(ctx context.Context, key string, ttl time.Duration, callback func() (interface{}, error)) (interface{}, error)
+// Cache is the app's cache, one Store and its settings, made by New or
+// NewStore. It is safe for many goroutines.
+type Cache struct {
+	// store holds the bytes.
+	store Store
+	// prefix starts every key.
+	prefix string
+	// ttl is the default time to live.
+	ttl time.Duration
+	// flight shares one run of a Remember fn per key.
+	flight flightGroup
+	// closer is the store New opened, when it is an io.Closer, for Close.
+	closer io.Closer
 }
 
-// RememberT is a typed-generic shim over RememberE that returns T directly,
-// avoiding the interface{} cast at every call site. Go 1.26 method generics
-// have not shipped, so this is a package-level function rather than a
-// Manager method.
-//
-// Usage:
-//
-//	region, err := cache.RememberT[Region](app.Cache, "regions", 5*time.Minute, func() (Region, error) {
-//	    return upstream.FetchRegion()
-//	})
-//
-// On callback error nothing is cached and the error is returned. On a type
-// mismatch (cache contained a different type than T) the function returns the
-// zero value of T and an error so callers can detect the corruption.
-func RememberT[T any](mgr RememberEable, key string, ttl time.Duration, callback func() (T, error)) (T, error) {
-	var zero T
-	val, err := mgr.RememberE(key, ttl, func() (interface{}, error) {
-		v, err := callback()
+// Space is one feature's part of the cache. Its keys never meet another
+// space's keys.
+type Space struct {
+	// c is the cache it belongs to.
+	c *Cache
+	// name is the space name.
+	name string
+	// prefix is the cache prefix, the space name and a colon after each.
+	prefix string
+	// err is why the name is refused, if it is.
+	err error
+}
+
+// Codec turns a T into bytes and back, without reflection.
+type Codec[T any] struct {
+	// Encode returns the bytes for v.
+	Encode func(v T) ([]byte, error)
+	// Decode returns the T in b. Each call gets its own b.
+	Decode func(b []byte) (T, error)
+}
+
+// String stores a string as its bytes.
+var String = Codec[string]{
+	Encode: func(v string) ([]byte, error) { return []byte(v), nil },
+	Decode: func(b []byte) (string, error) { return string(b), nil },
+}
+
+// Int64 stores a whole number as decimal text.
+var Int64 = Codec[int64]{
+	Encode: func(v int64) ([]byte, error) { return strconv.AppendInt(nil, v, 10), nil },
+	Decode: func(b []byte) (int64, error) {
+		n, err := strconv.ParseInt(string(b), 10, 64)
 		if err != nil {
-			return nil, err
+			return 0, errInt64
 		}
-		return v, nil
-	})
+
+		return n, nil
+	},
+}
+
+// errInt64 is Int64's error for bytes that are not a decimal int64. It does
+// not quote them.
+var errInt64 = errors.New("cache: not a decimal int64")
+
+// MaxValue is the largest value Set accepts.
+const MaxValue = 1 << 20
+
+// maxKey is the longest key, and the longest space name or prefix.
+const maxKey = 250
+
+// ErrTooLarge is the TooLarge error for a value over MaxValue, or a memory
+// entry whose full key and value plus 224 bytes pass seven eighths of MaxBytes.
+var ErrTooLarge = problem.New(problem.TooLarge, "cache: value too large")
+
+// ErrKey is the Invalid error for a key that is empty, over 250 bytes or holds
+// a control byte, and for such a space name or prefix or one with a colon.
+var ErrKey = problem.New(problem.Invalid, "cache: bad key")
+
+// ErrCountsFull is the memory driver's Unavailable error for a new count when
+// the count budget, or the space's share, is full; it never evicts a count.
+// A full redis server answers with its own error.
+var ErrCountsFull = problem.New(problem.Unavailable, "cache: the count budget is full")
+
+// ErrTTL is the error for a negative ttl or a window not above zero.
+var ErrTTL = errors.New("cache: ttl below zero or window not above zero")
+
+// Driver opens a store for New, such as the memory driver.
+type Driver interface {
+	// Name returns the name Config.Driver picks it by, such as memory.
+	Name() string
+	// Open returns the store for cfg. ctx bounds any work it does to open.
+	Open(ctx context.Context, cfg Config) (Store, error)
+}
+
+// ErrNoDriver means no driver is registered under Config.Driver.
+var ErrNoDriver = errors.New("cache: no driver")
+
+// drivers is the drivers Register keeps.
+var drivers = registry.New[Driver]("cache", "memory", "redis")
+
+// Register makes d available to New under its name; a driver package calls
+// it in init. It panics when another driver has the name.
+func Register(d Driver) { drivers.Add(d.Name(), d) }
+
+// New returns the cache cfg.Driver names, opened by the driver registered
+// under that name. It fails with ErrNoDriver when there is none.
+func New(ctx context.Context, cfg Config) (*Cache, error) {
+	// Check the settings first, so a bad prefix does not leave a pool.
+	if err := check(cfg); err != nil {
+		return nil, err
+	}
+
+	// Find the driver Config.Driver names, and open its store.
+	d, err := drivers.Find(cfg.Driver, ErrNoDriver)
+	if err != nil {
+		return nil, err
+	}
+
+	s, err := d.Open(ctx, cfg)
+	if err != nil {
+		return nil, drivers.OpenError(cfg.Driver, err)
+	}
+
+	// Keep the store, and close it in Close when it can be closed.
+	c, err := NewStore(cfg, s)
+	if err != nil {
+		return nil, err
+	}
+
+	c.closer, _ = s.(io.Closer)
+
+	return c, nil
+}
+
+// NewStore returns a cache over a Store the app provides. cfg.Driver,
+// cfg.URL and cfg.MaxBytes are not used. The app closes s; Close leaves it
+// open.
+func NewStore(cfg Config, s Store) (*Cache, error) {
+	if err := check(cfg); err != nil {
+		return nil, err
+	}
+
+	if s == nil {
+		return nil, errors.New("cache: Store is nil")
+	}
+
+	return &Cache{store: s, prefix: cfg.Prefix + ":", ttl: cfg.TTL}, nil
+}
+
+// check refuses a prefix that is not a name and a TTL not above zero.
+func check(cfg Config) error {
+	var errs []error
+	if reason, colon := checkName(cfg.Prefix); reason != "" || colon {
+		reason = cmp.Or(reason, colonReason)
+		e := config.Invalid("cache", "Prefix", cfg.Prefix, "is not a name: "+reason)
+		e.Err = fmt.Errorf("%w: %s", ErrKey, reason)
+		errs = append(errs, e)
+	}
+
+	if cfg.TTL <= 0 {
+		errs = append(errs, config.Invalid("cache", "TTL", cfg.TTL, "must be above zero"))
+	}
+
+	return errors.Join(errs...)
+}
+
+// Close closes the store New opened when it is an io.Closer, such as the
+// redis driver's connections. A Store given to NewStore stays open.
+func (c *Cache) Close() error {
+	if c.closer == nil {
+		return nil
+	}
+
+	return c.closer.Close()
+}
+
+// Space returns the space name, whose keys are Prefix:name:key. A name that is
+// empty, over 250 bytes, or holds a colon or control byte makes every call on
+// the space fail with ErrKey.
+func (c *Cache) Space(name string) *Space {
+	var err error
+	if reason, colon := checkName(name); reason != "" || colon {
+		err = fmt.Errorf("%w: %s: space name", ErrKey, cmp.Or(reason, colonReason))
+	}
+
+	return &Space{c: c, name: name, prefix: c.prefix + name + ":", err: err}
+}
+
+// Get returns the value for key and whether it was there.
+func (s *Space) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	start := since()
+	op := probe.Start(ctx, probe.Cache, "get", s.name, nil)
+	v, ok, err := s.get(ctx, key)
+	found := 0
+	if ok {
+		found = 1
+	}
+
+	op.End(found, err)
+	s.got(ctx, start, ok, err)
+
+	return v, ok, err
+}
+
+// get checks key, then reads its value.
+func (s *Space) get(ctx context.Context, key string) ([]byte, bool, error) {
+	k, err := s.key(key)
+	if err != nil {
+		return nil, false, err
+	}
+
+	return s.c.store.Get(ctx, k)
+}
+
+// Set writes value for key until ttl passes; ttl 0 means Config.TTL.
+func (s *Space) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	// Let the Write listeners stop it.
+	if err := s.checkWrite(ctx, "set", key); err != nil {
+		return err
+	}
+
+	// Write it inside its span.
+	start := since()
+	op := probe.Start(ctx, probe.Cache, "set", s.name, nil)
+	k, err := s.key(key)
+	if err == nil {
+		err = s.set(ctx, k, value, ttl)
+	}
+
+	op.End(0, err)
+	s.wroteKey(ctx, "set", start, err)
+
+	return err
+}
+
+// set checks value and ttl, then writes value for the full key k.
+func (s *Space) set(ctx context.Context, k string, value []byte, ttl time.Duration) error {
+	if len(value) > MaxValue {
+		return ErrTooLarge
+	}
+
+	if ttl < 0 {
+		return ErrTTL
+	}
+
+	return s.c.store.Set(ctx, k, value, cmp.Or(ttl, s.c.ttl))
+}
+
+// Delete removes key.
+func (s *Space) Delete(ctx context.Context, key string) error {
+	// Let the Write listeners stop it.
+	if err := s.checkWrite(ctx, "delete", key); err != nil {
+		return err
+	}
+
+	// Delete it inside its span.
+	start := since()
+	op := probe.Start(ctx, probe.Cache, "delete", s.name, nil)
+	k, err := s.key(key)
+	if err == nil {
+		err = s.c.store.Delete(ctx, k)
+	}
+
+	op.End(0, err)
+	s.wroteKey(ctx, "delete", start, err)
+
+	return err
+}
+
+// refused is the count Count returns with an error: above any limit, and
+// clear of overflow after int(n)+1 on a 32-bit platform.
+const refused = 1 << 30
+
+// Count adds one to key's count in a window from its first Count and returns
+// the new count. On an error it returns 1<<30, so treat an error as refused.
+func (s *Space) Count(ctx context.Context, key string, window time.Duration) (int64, error) {
+	op := probe.Start(ctx, probe.Cache, "count", s.name, nil)
+	n, err := s.count(ctx, key, window)
+	op.End(0, err)
+	if err != nil {
+		return refused, err
+	}
+
+	return n, nil
+}
+
+// count checks key and window, then counts.
+func (s *Space) count(ctx context.Context, key string, window time.Duration) (int64, error) {
+	k, err := s.key(key)
+	if err != nil {
+		return 0, err
+	}
+
+	if window <= 0 {
+		return 0, ErrTTL
+	}
+
+	return s.c.store.Incr(ctx, k, window)
+}
+
+// key checks key and returns it with the space's prefix.
+func (s *Space) key(key string) (string, error) {
+	if s.err != nil {
+		return "", s.err
+	}
+
+	if reason, _ := checkName(key); reason != "" {
+		return "", fmt.Errorf("%w: %s", ErrKey, reason)
+	}
+
+	return s.prefix + key, nil
+}
+
+// colonReason is why a prefix or a space name with a colon is refused; a key
+// may hold one.
+const colonReason = "holds a colon"
+
+// checkName returns why name is not a name, "" when it is one, and whether
+// it holds a colon. A name is 1 to maxKey bytes with no control byte.
+func checkName(name string) (reason string, colon bool) {
+	if name == "" || len(name) > maxKey {
+		return "empty or over 250 bytes", false
+	}
+
+	for i := range len(name) {
+		switch b := name[i]; {
+		case b < 0x20 || b == 0x7f:
+			return "holds a control byte", false
+		case b == ':':
+			colon = true
+		}
+	}
+
+	return "", colon
+}
+
+// Remember returns key's value, or runs fn once and stores its result for ttl,
+// 0 meaning Config.TTL. Callers of one key in this process share one run, and
+// a stored value that does not decode is a miss.
+func Remember[T any](ctx context.Context, s *Space, key string, ttl time.Duration, c Codec[T], fn func(ctx context.Context) (T, error)) (T, error) {
+	op := probe.Start(ctx, probe.Cache, "remember", s.name, nil)
+	v, err := remember(op.Inside(ctx), s, key, ttl, c, fn)
+	op.End(0, err)
+
+	return v, err
+}
+
+// remember is Remember inside its span, so the spans fn opens are its
+// children.
+func remember[T any](ctx context.Context, s *Space, key string, ttl time.Duration, c Codec[T], fn func(ctx context.Context) (T, error)) (T, error) {
+	var zero T
+	k, err := s.key(key)
 	if err != nil {
 		return zero, err
 	}
-	if val == nil {
-		// Callback may legitimately return zero value; coerce to zero T.
-		return zero, nil
-	}
-	typed, ok := val.(T)
-	if !ok {
-		return zero, errchain.Errorf("velocity/cache: cache slot %q holds %T, want %T", key, val, zero)
-	}
-	return typed, nil
-}
 
-// RememberTWithContext is the ctx-aware counterpart of RememberT, threading
-// ctx through to the underlying store via RememberEWithContext.
-//
-// Usage:
-//
-//	region, err := cache.RememberTWithContext[Region](app.Cache, ctx, "regions", 5*time.Minute, func() (Region, error) {
-//	    return upstream.FetchRegion(ctx)
-//	})
-func RememberTWithContext[T any](mgr RememberEContextable, ctx context.Context, key string, ttl time.Duration, callback func() (T, error)) (T, error) {
-	var zero T
-	val, err := mgr.RememberEWithContext(ctx, key, ttl, func() (interface{}, error) {
-		v, err := callback()
+	if ttl < 0 {
+		return zero, ErrTTL
+	}
+
+	// Return the stored value if there is one.
+	start := since()
+	v0, _, ok, err := lookup(ctx, s, k, c)
+	s.got(ctx, start, ok, err)
+	if ok || err != nil {
+		return v0, err
+	}
+
+	// On a miss, one caller per key looks again, runs fn and stores the
+	// result; the others decode the bytes it found or stored.
+	var v T
+	led := false
+	b, err := s.c.flight.do(ctx, k, func(ctx context.Context) ([]byte, error) {
+		led = true
+		got, b, ok, err := lookup(ctx, s, k, c)
+		if ok || err != nil {
+			v = got
+
+			return bytes.Clone(b), err
+		}
+
+		// Compute, encode and store.
+		if got, err = fn(ctx); err != nil {
+			return nil, err
+		}
+
+		if b, err = c.Encode(got); err != nil {
+			return nil, err
+		}
+
+		if err := s.checkWrite(ctx, "set", key); err != nil {
+			return nil, err
+		}
+
+		start := since()
+		err = s.set(ctx, k, b, ttl)
+		s.wroteKey(ctx, "set", start, err)
 		if err != nil {
 			return nil, err
 		}
-		return v, nil
+
+		// Share a copy: Encode may have kept v's own bytes.
+		v = got
+
+		return bytes.Clone(b), nil
 	})
-	if err != nil {
+
+	switch {
+	case err != nil:
 		return zero, err
+	case led:
+		return v, nil
 	}
-	if val == nil {
-		return zero, nil
+
+	// Decode a copy, so no two callers share bytes.
+	return c.Decode(bytes.Clone(b))
+}
+
+// lookup returns the value for the full key k, decoded and as bytes, and
+// whether there was one that decodes.
+func lookup[T any](ctx context.Context, s *Space, k string, c Codec[T]) (T, []byte, bool, error) {
+	var zero T
+	b, ok, err := s.c.store.Get(ctx, k)
+	if err != nil || !ok {
+		return zero, nil, false, err
 	}
-	typed, ok := val.(T)
-	if !ok {
-		return zero, errchain.Errorf("velocity/cache: cache slot %q holds %T, want %T", key, val, zero)
+
+	v, err := c.Decode(b)
+	if err != nil {
+		return zero, nil, false, nil
 	}
-	return typed, nil
+
+	return v, b, true, nil
 }

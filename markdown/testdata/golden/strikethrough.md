@@ -1,1 +1,0 @@
-~~struck~~ and ~single~ tilde.
