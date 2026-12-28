@@ -28,7 +28,8 @@ type Text struct {
 	// such as a column "copy", is no such word. It reads words, not what
 	// a function does: a SELECT of a function that writes reads as false.
 	// A comment inside a comment makes it true, as SQLite reads the text
-	// after the inner */.
+	// after the inner */. So does such a word that shows only when [ ] holds
+	// a name, as in SQLite.
 	Writes bool
 }
 
@@ -88,13 +89,37 @@ func (c *Cache) Clean(q string) Text {
 // Clean returns q with each string, dollar-quoted body and number
 // replaced by ?, comments dropped and each run of space made one.
 func Clean(q string) Text {
-	// words is out with each name in double quotes emptied: it is no command.
-	var out, words strings.Builder
-	space, nested := false, false
+	text, words, nested := read(q, false)
+
+	// Name the statement by its first word.
+	op, _, _ := strings.Cut(text, " ")
+	op = strings.ToUpper(op)
+	w := writes(op, words) || nested
+
+	// In SQLite [a'] is a name and opens no string: read it that way too.
+	if !w && strings.Contains(q, "[") {
+		_, words, nested = read(q, true)
+		w = writes(op, words) || nested
+	}
+
+	// Cut long text.
+	if len(text) > maxLen {
+		text = text[:maxLen] + "..."
+	}
+
+	return Text{Op: op, Text: text, Writes: w}
+}
+
+// read returns q cleaned, the same with each name in double quotes emptied,
+// since it is no command, and whether a comment holds another. With brackets,
+// a name in [ ] is emptied too.
+func read(q string, brackets bool) (text, words string, nested bool) {
+	var out, bare strings.Builder
+	space := false
 	put := func(s string) {
 		if space && out.Len() > 0 {
 			out.WriteByte(' ')
-			words.WriteByte(' ')
+			bare.WriteByte(' ')
 		}
 
 		space = false
@@ -102,7 +127,8 @@ func Clean(q string) Text {
 		if quotedName(s) {
 			s = `""`
 		}
-		words.WriteString(s)
+
+		bare.WriteString(s)
 	}
 
 	for i := 0; i < len(q); {
@@ -118,6 +144,14 @@ func Clean(q string) Text {
 			n, inner := commentLen(q[i:])
 			i += n
 			space, nested = true, nested || inner
+		case brackets && c == '[':
+			n := strings.IndexByte(q[i:], ']') + 1
+			if n == 0 {
+				n = len(q) - i
+			}
+
+			i += n
+			put("[]")
 		case c == '\'':
 			i += quotedLen(q[i:], i > 0 && (q[i-1] == 'E' || q[i-1] == 'e'))
 			put("?")
@@ -157,16 +191,7 @@ func Clean(q string) Text {
 		}
 	}
 
-	// Name the statement by its first word, and cut long text.
-	text := out.String()
-	op, _, _ := strings.Cut(text, " ")
-	op = strings.ToUpper(op)
-	w := writes(op, words.String()) || nested
-	if len(text) > maxLen {
-		text = text[:maxLen] + "..."
-	}
-
-	return Text{Op: op, Text: text, Writes: w}
+	return out.String(), bare.String(), nested
 }
 
 // quotedName reports whether s is a plain name in double quotes, other than

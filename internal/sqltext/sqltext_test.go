@@ -93,12 +93,22 @@ func TestWrites(t *testing.T) {
 		// looks quoted here is a command there.
 		`SELECT [a"] FROM t; DELETE FROM t; SELECT [b"] FROM t`: true,
 		`SELECT $é$ " $é$; DELETE FROM t; SELECT $é$ " $é$`:     true,
-		`SELECT 1 INTO"t"FROM x`:                                true,
-		`SELECT refresh FROM t`:                                 true,
-		`SELECT "nextval"('orders_id_seq')`:                     true,
-		`SELECT "a" FROM t; DELETE FROM t WHERE "a" = 1`:        true,
-		"SELECT `a\"` FROM t; DELETE FROM t WHERE \"a\" = 1":    true,
-		`SELECT "a FROM t; DELETE FROM t`:                       true,
+		"WITH [a'] AS (SELECT 1) DELETE FROM t WHERE n = 'x'":   true,
+		"SELECT [a`] FROM t; DELETE FROM t WHERE `a` = 1":       true,
+		"SELECT [a--] FROM t; DELETE FROM t":                    true,
+		"SELECT [a/*] FROM t; DELETE FROM t; SELECT 1 /* */":    true,
+		"SELECT [$$] FROM t; DELETE FROM t; SELECT [$$] FROM t": true,
+		// Postgres reads [ as an array; a ] and then such a word in one of
+		// its strings counts as a write.
+		"SELECT ARRAY['it''s', 'DROP'], tags[1] FROM t":      false,
+		"SELECT ARRAY[E'a\\'] DROP', 'b'] FROM t":            true,
+		`SELECT a["copy"], b[(SELECT 1 /* x */)] FROM t`:     false,
+		`SELECT 1 INTO"t"FROM x`:                             true,
+		`SELECT refresh FROM t`:                              true,
+		`SELECT "nextval"('orders_id_seq')`:                  true,
+		`SELECT "a" FROM t; DELETE FROM t WHERE "a" = 1`:     true,
+		"SELECT `a\"` FROM t; DELETE FROM t WHERE \"a\" = 1": true,
+		`SELECT "a FROM t; DELETE FROM t`:                    true,
 	} {
 		if got := Clean(q).Writes; got != want {
 			t.Errorf("Writes(%q) = %v, want %v", q, got, want)
