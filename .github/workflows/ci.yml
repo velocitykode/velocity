@@ -113,3 +113,38 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+
+  # Builds each driver module with the core its go.mod names, as an app gets
+  # it, and not with the core beside it.
+  named-core:
+    name: named core (${{ matrix.module }})
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [db/postgres, db/sqlite, storage/s3]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # The named core is an earlier commit.
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache-dependency-path: "**/go.sum"
+      - name: go vet with the named core
+        run: |
+          trap 'echo "::error::This module does not build with the core its go.mod names, or that commit is not in this branch. Put the core change and the driver change in two commits, or raise the core hash in go.mod."' ERR
+          version=$(go mod edit -json | jq -r '.Require[] | select(.Path == "go.vel.build/velocity").Version')
+          core=${version##*-}
+          git merge-base --is-ancestor "$core" HEAD
+          git worktree add --detach "$RUNNER_TEMP/core" "$core"
+          go mod edit -replace "go.vel.build/velocity=$RUNNER_TEMP/core"
+          go mod tidy
+          go vet ./...
