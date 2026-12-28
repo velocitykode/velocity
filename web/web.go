@@ -777,12 +777,17 @@ func CrossOrigin(r *http.Request) error {
 }
 
 // WriteHeader writes the status, with Origin kept in Vary, or holds back the
-// mux's 404 or 405. A 1xx other than 101, such as 103 Early Hints, is not the
+// mux's 404 or 405. The mux's redirect to a clean path goes out without the
+// HTML that net/http gives it. A 1xx other than 101, such as 103 Early Hints, is not the
 // answer, so the response has not started after it.
 func (rs *response) WriteHeader(status int) {
 	if rs.routing && (status == http.StatusNotFound || status == http.StatusMethodNotAllowed) {
 		rs.missed = status
 		return
+	}
+
+	if rs.routing {
+		rs.Header().Del("Content-Type")
 	}
 
 	// Send an informational status; the final one comes later.
@@ -800,9 +805,9 @@ func (rs *response) WriteHeader(status int) {
 }
 
 // Write writes b, with Origin kept in Vary before the first write, or drops
-// the body of a held-back 404 or 405.
+// a body of the mux's own, which is text or HTML.
 func (rs *response) Write(b []byte) (int, error) {
-	if rs.routing && rs.missed != 0 {
+	if rs.routing {
 		return len(b), nil
 	}
 

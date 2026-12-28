@@ -362,13 +362,62 @@ func TestNoRouteCustomPage(t *testing.T) {
 	}
 }
 
-// TestRedirect checks that the mux's redirects still answer.
+// TestRedirect checks that the mux's redirects to a clean path answer with
+// a Location alone, over a real connection: no HTML reaches an API client.
 func TestRedirect(t *testing.T) {
 	r, buf := newRouter(t)
 	r.Handle("GET /dir/", ok)
-	w := do(r, "GET", "/dir")
-	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/dir/" || buf.Len() != 0 {
-		t.Errorf("got %d Location=%q, log %s", w.Code, w.Header().Get("Location"), buf)
+	r.Handle("/me", ok)
+	r.Handle("GET /own", func(w http.ResponseWriter, req *http.Request) error {
+		http.Redirect(w, req, "/me", http.StatusTemporaryRedirect)
+
+		return nil
+	})
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	for _, c := range []struct{ method, path, location string }{
+		{"GET", "/dir", "/dir/"},
+		{"GET", "/dir?q=1", "/dir/?q=1"},
+		{"HEAD", "/dir", "/dir/"},
+		{"GET", "//me", "/me"},
+		{"POST", "//me", "/me"},
+		{"GET", "/a/../me", "/me"},
+		{"GET", "//unknown", "/unknown"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), c.method, srv.URL+c.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res.StatusCode != http.StatusTemporaryRedirect || res.Header.Get("Location") != c.location {
+			t.Errorf("%s %s = %d to %q, want 307 to %q", c.method, c.path, res.StatusCode, res.Header.Get("Location"), c.location)
+		}
+
+		if ct, set := res.Header["Content-Type"]; set || len(body) != 0 {
+			t.Errorf("%s %s answers %q as %q, want no body", c.method, c.path, body, ct)
+		}
+	}
+
+	if buf.Len() != 0 {
+		t.Errorf("log = %s", buf)
+	}
+
+	// A handler's own redirect is the app's answer and stays as it is.
+	if w := do(r, "GET", "/own"); w.Code != http.StatusTemporaryRedirect || w.Header().Get("Content-Type") == "" || w.Body.Len() == 0 {
+		t.Errorf("own redirect = %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Body)
 	}
 }
 
