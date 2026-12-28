@@ -6,19 +6,22 @@
 // UTC unless the URL sets timezone; times read back are in UTC either way. A
 // # in the URL is refused, as a fragment would swallow the settings added
 // after it: write a # in the password as %23.
+//
+// The error of a connection that fails names the host, the user and the
+// database. For a URL that can be read in more than one way, such as one
+// with a / in its password, it is a short text without them.
 package postgres
 
 import (
 	"context"
 	"database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
-
-	// The pgx database/sql driver, registered as pgx.
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"go.vel.build/velocity/db"
 )
@@ -36,14 +39,19 @@ func (driver) Engine() db.Engine { return db.Postgres }
 
 // Open opens url and checks the server answers.
 func (driver) Open(ctx context.Context, url string) (*sql.DB, func() error, error) {
-	// Check the URL, then open the pool; the driver name is fixed, so
-	// sql.Open cannot fail.
+	// Check the URL, then make the pool, which connects later; pgx reads the
+	// URL then, so OpenConnector cannot fail.
 	dsn, err := dsn(url)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	pool, _ := sql.Open("pgx", dsn)
+	c, _ := stdlib.GetDefaultDriver().(sqldriver.DriverContext).OpenConnector(dsn)
+	if !isClear(url) {
+		c = connector{c}
+	}
+
+	pool := sql.OpenDB(c)
 
 	// Check the server answers.
 	if err := pool.PingContext(ctx); err != nil {
