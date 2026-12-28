@@ -53,7 +53,8 @@
 //
 // A failed try waits, from 30s doubling to 1h with jitter, then runs again;
 // after Tries tries the job is kept as failed, with its last error, until
-// ./app queue retry or ./app queue drop. A handler that knows no try can
+// ./app queue retry or ./app queue drop. The error is masked as package log
+// masks a line; keep a secret out of it. A handler that knows no try can
 // fix its job returns Stop(err), and the job is kept as failed at once:
 //
 //	if errors.Is(err, users.ErrNotFound) {

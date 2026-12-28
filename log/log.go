@@ -55,19 +55,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"go.vel.build/velocity/config"
+	"go.vel.build/velocity/internal/mask"
 	"go.vel.build/velocity/internal/probe"
 )
 
@@ -379,16 +378,8 @@ const (
 	maxLine  = 64 << 10
 )
 
-// The marks a scrubbed value or line carries.
-const (
-	masked  = "[secret]"
-	cutMark = "...(cut)"
-)
-
-// secretKeys are the keys, in snake case, whose values are secrets; a key
-// that ends in _ and one of them is one too, such as client_secret or
-// clientSecret.
-var secretKeys = []string{"authorization", "cookie", "set_cookie", "password", "passwd", "token", "secret", "api_key", "apikey", "jwt", "private_key", "credentials", "session_id", "sessionid", "bearer", "sid"}
+// cutMark ends a value or line that was cut.
+const cutMark = "...(cut)"
 
 // secretHeaders are the http.Header fields written as masked.
 var secretHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-Api-Key"}
@@ -398,12 +389,12 @@ var secretHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie", "
 // its control and format characters escaped and cut at maxValue.
 func scrub(groups []string, a slog.Attr) slog.Attr {
 	// Everything inside a group named like a secret is one.
-	if slices.ContainsFunc(groups, secretKey) && a.Value.Kind() != slog.KindGroup {
-		return slog.String(a.Key, masked)
+	if slices.ContainsFunc(groups, mask.Key) && a.Value.Kind() != slog.KindGroup {
+		return slog.String(a.Key, mask.Mark)
 	}
 
-	if secretKey(a.Key) && a.Value.Kind() != slog.KindGroup {
-		return slog.String(a.Key, masked)
+	if mask.Key(a.Key) && a.Value.Kind() != slog.KindGroup {
+		return slog.String(a.Key, mask.Mark)
 	}
 
 	switch v := a.Value.Any().(type) {
@@ -416,8 +407,8 @@ func scrub(groups []string, a slog.Attr) slog.Attr {
 	case url.Values:
 		out := make(url.Values, len(v))
 		for k, vs := range v {
-			if secretKey(k) {
-				out[k] = []string{masked}
+			if mask.Key(k) {
+				out[k] = []string{mask.Mark}
 				continue
 			}
 
@@ -448,7 +439,7 @@ func scrub(groups []string, a slog.Attr) slog.Attr {
 	case map[string]string:
 		out := make(map[string]string, len(v))
 		for k, s := range v {
-			out[k] = cond(secretKey(k), masked, text(s))
+			out[k] = cond(mask.Key(k), mask.Mark, text(s))
 		}
 
 		return slog.Any(a.Key, out)
@@ -469,7 +460,7 @@ func scrub(groups []string, a slog.Attr) slog.Attr {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for k, x := range v {
-			out[k] = cond[any](secretKey(k), masked, scrub(nil, slog.Any(k, x)).Value.Any())
+			out[k] = cond[any](mask.Key(k), mask.Mark, scrub(nil, slog.Any(k, x)).Value.Any())
 		}
 
 		return slog.Any(a.Key, out)
@@ -497,8 +488,8 @@ func cond[T any](ok bool, a, b T) T {
 func maskHeader(h http.Header) http.Header {
 	out := make(http.Header, len(h))
 	for k, vs := range h {
-		if secretKey(k) || slices.ContainsFunc(secretHeaders, func(s string) bool { return strings.EqualFold(s, k) }) {
-			vs = []string{masked}
+		if mask.Key(k) || slices.ContainsFunc(secretHeaders, func(s string) bool { return strings.EqualFold(s, k) }) {
+			vs = []string{mask.Mark}
 		}
 
 		out[k] = vs
@@ -507,182 +498,15 @@ func maskHeader(h http.Header) http.Header {
 	return out
 }
 
-// urlText finds the URLs in a text: a scheme, ://, then up to a space, a
-// quote or an angle bracket.
-var urlText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
-
-// maxDepth is how many URLs inside URLs hideURL masks; one deeper is
-// masked whole.
-const maxDepth = 3
-
-// hideURL returns s with the user info and secret query values of each URL
-// in it masked, down to maxDepth URLs inside query values.
-func hideURL(s string, depth int) string {
-	if !strings.Contains(s, "://") {
-		return s
-	}
-
-	if depth >= maxDepth {
-		return masked
-	}
-
-	// A match that runs into a second URL, as https://a/https://b, is cut
-	// where the second scheme starts and each part masked.
-	var mask func(raw string) string
-	mask = func(raw string) string {
-		// Only a second scheme in the authority or path starts another URL;
-		// one in the query or fragment is maskURL's to handle.
-		first := strings.Index(raw, "://") + 3
-		k := strings.Index(raw[first:], "://")
-		if q := strings.IndexAny(raw[first:], "?#"); k < 0 || q >= 0 && q < k {
-			return maskURL(raw, depth)
-		}
-
-		start := first + k
-		for start > first && schemeByte(raw[start-1]) {
-			start--
-		}
-
-		return maskURL(raw[:start], depth) + mask(raw[start:])
-	}
-
-	// A whole value that is a URL is masked as one, quotes and all.
-	if !strings.ContainsAny(s, " \t\r\n") {
-		if u, err := url.Parse(s); err == nil && u.Scheme != "" && u.Host != "" {
-			return mask(s)
-		}
-	}
-
-	return urlText.ReplaceAllStringFunc(s, mask)
-}
-
-// schemeByte reports whether c may be in a URL scheme (RFC 3986, 3.1).
-func schemeByte(c byte) bool {
-	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'
-}
-
-// maskURL returns raw with its user info and secret query values masked;
-// one that does not parse keeps only its scheme, so nothing leaks.
-func maskURL(raw string, depth int) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw[:strings.Index(raw, "://")+3] + masked
-	}
-
-	// Mask the user info, and each query value under a secret key; a query
-	// that does not parse is masked whole.
-	changed := false
-	if u.User != nil {
-		u.User, changed = url.User(masked), true
-	}
-
-	q, err := url.ParseQuery(u.RawQuery)
-	switch {
-	case err != nil:
-		u.RawQuery, changed = masked, true
-	default:
-		// A value that holds a URL itself is masked too, such as next=.
-		for k, vs := range q {
-			for i, v := range vs {
-				h := v
-				switch {
-				case secretKey(k):
-					h = masked
-				case strings.Contains(v, "://"):
-					h = hideURL(v, depth+1)
-				}
-
-				if h != v {
-					vs[i], changed = h, true
-				}
-			}
-		}
-
-		if changed {
-			u.RawQuery = q.Encode()
-		}
-	}
-
-	// A fragment of key=value pairs, as an OAuth redirect or a magic link
-	// sends, is masked like a query.
-	if strings.Contains(u.Fragment, "=") {
-		f, err := url.ParseQuery(u.Fragment)
-		switch {
-		case err != nil:
-			u.Fragment, changed = masked, true
-		case slices.ContainsFunc(slices.Collect(maps.Keys(f)), secretKey):
-			for k := range f {
-				if secretKey(k) {
-					f.Set(k, masked)
-				}
-			}
-
-			u.Fragment, changed = f.Encode(), true
-		}
-	}
-
-	if !changed {
-		return raw
-	}
-
-	return u.String()
-}
-
-// secretKey reports whether key names a secret: in snake case, or with
-// every separator dropped, so APIkey and api-key match api_key too.
-func secretKey(key string) bool {
-	k := snake(key)
-	bare := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(key))
-
-	return slices.ContainsFunc(secretKeys, func(s string) bool {
-		return k == s || strings.HasSuffix(k, "_"+s) || bare == strings.ReplaceAll(s, "_", "")
-	})
-}
-
-// snake returns key in lower snake case: - becomes _, and an upper case
-// letter after a lower case one or a digit starts a new word.
-func snake(key string) string {
-	var b strings.Builder
-	rs := []rune(key)
-	for i, r := range rs {
-		w := r
-		switch {
-		case r == '-':
-			w = '_'
-		case unicode.IsUpper(r):
-			// A word starts after a lower case letter or a digit, or at the
-			// last capital of an acronym, as T in IDToken.
-			prevLow := i > 0 && (unicode.IsLower(rs[i-1]) || unicode.IsDigit(rs[i-1]))
-			acronymEnd := i > 0 && unicode.IsUpper(rs[i-1]) && i+1 < len(rs) && unicode.IsLower(rs[i+1])
-			if prevLow || acronymEnd {
-				b.WriteByte('_')
-			}
-
-			w = unicode.ToLower(r)
-		}
-
-		b.WriteRune(w)
-	}
-
-	return b.String()
-}
-
-// text returns s as a line shows it: cut at maxValue bytes, the URLs in it
-// masked, then cleaned.
+// text returns s as a line shows it: cut at maxValue bytes, the secrets in
+// its URLs and its bearer tokens masked, then cleaned.
 func text(s string) string {
-	if len(s) <= maxValue {
-		return clean(hideBearer(hideURL(s, 0)))
+	out := clean(mask.Text(s, maxValue))
+	if len(s) > maxValue {
+		out += cutMark
 	}
 
-	// Cut, and mask whole a URL the cut runs through, since its secret
-	// part may be what was cut short.
-	s = strings.ToValidUTF8(s[:maxValue], "")
-	if loc := urlText.FindAllStringIndex(s, -1); len(loc) > 0 && loc[len(loc)-1][1] == len(s) {
-		start := loc[len(loc)-1][0]
-		s = s[:start] + s[start:start+strings.Index(s[start:], "://")+3] + masked
-	}
-
-	return clean(hideBearer(hideURL(s, 0))) + cutMark
+	return out
 }
 
 // clean returns s with each control or format character, such as a line
@@ -724,16 +548,4 @@ func (c lineCap) Write(p []byte) (int, error) {
 	}
 
 	return len(p), nil
-}
-
-// bearerText finds a bearer token in a text (RFC 6750, section 2.1).
-var bearerText = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
-
-// hideBearer returns s with each bearer token in it masked.
-func hideBearer(s string) string {
-	if !strings.Contains(strings.ToLower(s), "bearer") {
-		return s
-	}
-
-	return bearerText.ReplaceAllString(s, "Bearer "+masked)
 }

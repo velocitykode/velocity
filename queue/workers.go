@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.vel.build/velocity/db"
+	"go.vel.build/velocity/internal/mask"
 	"go.vel.build/velocity/internal/probe"
 	"go.vel.build/velocity/log"
 )
@@ -537,13 +538,14 @@ func (w *Workers) record(ctx, base context.Context, st Store, h *handler, j Reco
 	// A failed try: keep the job as failed after its last try, or when no
 	// try can fix it, such as a Stop, else run it again after a wait.
 	// The log keeps 2 KiB of the error and of a panic's value, as the store
-	// does; a panic's stack goes to the debug level alone.
+	// does, with the same secrets masked; a panic's stack goes to the debug
+	// level alone.
 	kind := probe.ErrorKind(err)
-	msg := cutText(err.Error(), maxError)
+	msg := errorText(err.Error())
 	args := []any{"error", msg}
 	if stack != nil {
 		kind = "panic"
-		args = append(args, "panic", cutText(strings.TrimPrefix(err.Error(), "panic: "), maxError))
+		args = append(args, "panic", errorText(strings.TrimPrefix(err.Error(), "panic: ")))
 		l.Debug(ctx, "job panic stack", "stack", string(stack))
 	}
 
@@ -593,6 +595,10 @@ func backoff(attempt int) time.Duration {
 
 	return base/2 + rand.N(base/2)
 }
+
+// errorText returns an error's message s as a failed job keeps it: up to
+// maxError bytes, the secrets in its URLs and its bearer tokens masked.
+func errorText(s string) string { return cutText(mask.Text(s, maxError), maxError) }
 
 // cutText returns s up to n bytes, on a rune boundary.
 func cutText(s string, n int) string {
