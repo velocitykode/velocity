@@ -29,6 +29,14 @@ func (d waitDriver) Open(ctx context.Context, _ string) (*sql.DB, func() error, 
 	}
 }
 
+// deafDriver is a waitDriver whose Open does not heed its context.
+type deafDriver struct{ waitDriver }
+
+// Open waits for release.
+func (d deafDriver) Open(context.Context, string) (*sql.DB, func() error, error) {
+	return d.waitDriver.Open(context.Background(), "")
+}
+
 // nopConnector is a connector that never connects.
 type nopConnector struct{}
 
@@ -70,11 +78,50 @@ func TestLazyOpenWait(t *testing.T) {
 	})
 }
 
-// TestLazyCloseDuringOpen checks that Close waits for an open under way and
-// closes the pool it brings, and that its waiter gets ErrClosed.
+// TestCloseStopsOpen checks that Close ends an open under way, for a DB and
+// for Migrations, in place of waiting for its deadline.
+func TestCloseStopsOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Start an open of each that hangs.
+		db := &DB{lazy: &lazy{driver: waitDriver{release: make(chan struct{})}, scheme: "wait"}}
+		m := NewMigrations(func(ctx context.Context) (*DB, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, nil)
+		got, gotM := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := db.lazy.get(t.Context())
+			got <- err
+		}()
+
+		go func() {
+			_, err := m.conn(t.Context())
+			gotM <- err
+		}()
+
+		synctest.Wait()
+
+		// Close both.
+		start := time.Now()
+		if err := errors.Join(db.Close(), m.Close()); err != nil || time.Since(start) != 0 {
+			t.Errorf("Close = %v after %v, want nil at once", err, time.Since(start))
+		}
+
+		if err := <-got; !errors.Is(err, ErrClosed) {
+			t.Errorf("get = %v, want ErrClosed", err)
+		}
+
+		if err := <-gotM; !errors.Is(err, context.Canceled) {
+			t.Errorf("conn = %v, want context.Canceled", err)
+		}
+	})
+}
+
+// TestLazyCloseDuringOpen checks that Close waits for an open that does not
+// stop and closes the pool it brings, and that its waiter gets ErrClosed.
 func TestLazyCloseDuringOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		d := waitDriver{release: make(chan struct{})}
+		d := deafDriver{waitDriver{release: make(chan struct{})}}
 		db := &DB{lazy: &lazy{driver: d, scheme: "wait"}}
 		got := make(chan error, 1)
 		go func() {

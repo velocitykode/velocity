@@ -205,6 +205,16 @@ type opening struct {
 	// done is closed when the open ends; err is its error then.
 	done chan struct{}
 	err  error
+	// cancel ends the open early, for Close.
+	cancel context.CancelFunc
+}
+
+// newOpening returns an opening and the context it runs with, which keeps
+// ctx's values and ends at openTimeout or by cancel.
+func newOpening(ctx context.Context) (context.Context, *opening) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openTimeout)
+
+	return ctx, &opening{done: make(chan struct{}), cancel: cancel}
 }
 
 // openTimeout bounds one open of the pool, whoever waits for it.
@@ -231,9 +241,10 @@ func (l *lazy) get(ctx context.Context) (*sql.DB, error) {
 
 	o := l.opening
 	if o == nil {
-		o = &opening{done: make(chan struct{})}
+		var octx context.Context
+		octx, o = newOpening(ctx)
 		l.opening = o
-		go l.open(context.WithoutCancel(ctx), o)
+		go l.open(octx, o)
 	}
 
 	l.mu.Unlock()
@@ -256,12 +267,11 @@ func (l *lazy) get(ctx context.Context) (*sql.DB, error) {
 	return l.get(ctx)
 }
 
-// open opens the pool for o within openTimeout and bounds it. A pool that
-// opens after Close is closed at once.
+// open opens the pool for o, with the context of newOpening, and bounds it.
+// A pool that opens after Close is closed at once.
 func (l *lazy) open(ctx context.Context, o *opening) {
 	// Open the pool.
-	ctx, cancel := context.WithTimeout(ctx, openTimeout)
-	defer cancel()
+	defer o.cancel()
 	pool, release, err := l.driver.Open(ctx, l.cfg.URL.Reveal())
 
 	// Hand it to the waiters, or the error.
@@ -270,6 +280,9 @@ func (l *lazy) open(ctx context.Context, o *opening) {
 	defer close(o.done)
 	l.opening = nil
 	switch {
+	case err != nil && l.closed && errors.Is(err, context.Canceled):
+		o.err = ErrClosed
+		return
 	case err != nil:
 		o.err = drivers.OpenError(l.scheme, err)
 		return
@@ -409,17 +422,18 @@ func noDriver(scheme string) error {
 func (d *DB) Engine() Engine { return d.driver.Engine() }
 
 // Close closes the pool, if it opened; a later use fails with ErrClosed. It
-// waits for an open under way, up to 10s. A memory database is gone after
-// it.
+// ends an open under way and waits for that, up to 10s. A memory database is
+// gone after it.
 func (d *DB) Close() error {
-	// Mark it closed, then wait for an open under way: it closes the pool
-	// it brings.
+	// Mark it closed, then end an open under way and wait for it: it closes
+	// the pool it may still bring.
 	l := d.lazy
 	l.mu.Lock()
 	l.closed = true
 	o := l.opening
 	l.mu.Unlock()
 	if o != nil {
+		o.cancel()
 		<-o.done
 	}
 

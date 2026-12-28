@@ -419,9 +419,10 @@ func (m *Migrations) conn(ctx context.Context) (*DB, error) {
 
 	o := m.opening
 	if o == nil {
-		o = &opening{done: make(chan struct{})}
+		var octx context.Context
+		octx, o = newOpening(ctx)
 		m.opening = o
-		go m.openDB(context.WithoutCancel(ctx), o)
+		go m.openDB(octx, o)
 	}
 
 	m.mu.Unlock()
@@ -443,11 +444,11 @@ func (m *Migrations) conn(ctx context.Context) (*DB, error) {
 	return m.conn(ctx)
 }
 
-// openDB runs open for o within openTimeout and keeps what it returns.
+// openDB runs open for o, with the context of newOpening, and keeps what it
+// returns.
 func (m *Migrations) openDB(ctx context.Context, o *opening) {
 	// Open the database.
-	ctx, cancel := context.WithTimeout(ctx, openTimeout)
-	defer cancel()
+	defer o.cancel()
 	d, err := m.open(ctx)
 
 	// Hand it to the waiters, or the error.
@@ -461,14 +462,16 @@ func (m *Migrations) openDB(ctx context.Context, o *opening) {
 	}
 }
 
-// Close closes the database, if open opened it, waiting up to 10s for an
-// open under way.
+// Close closes the database, if open opened it. It ends an open under way
+// and waits for that, up to 10s.
 func (m *Migrations) Close() error {
-	// Wait for an open under way, so what it brings is closed too.
+	// End an open under way and wait for it, so what it may still bring is
+	// closed too.
 	m.mu.Lock()
 	o := m.opening
 	m.mu.Unlock()
 	if o != nil {
+		o.cancel()
 		<-o.done
 	}
 
