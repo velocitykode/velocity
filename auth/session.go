@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -112,8 +113,8 @@ func Logout(w http.ResponseWriter, r *http.Request) error {
 }
 
 // RequireLogin sends a request with no user to loginPath with a 303, keeping
-// a GET or HEAD URL for Intended in a cookie. It panics if loginPath is not a
-// path on this site, such as /login.
+// the URL of a page visit for Intended in a cookie. It panics if loginPath is
+// not a path on this site, such as /login.
 func RequireLogin(loginPath string) web.Middleware {
 	// Refuse a login page on another site.
 	if !samePath(loginPath) {
@@ -133,8 +134,8 @@ func RequireLogin(loginPath string) web.Middleware {
 			}
 
 			// Keep where the user was going, never in a URL parameter: a
-			// safe read only, on this site, and short.
-			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			// visit to a page only, on this site, and short.
+			if isVisit(r) {
 				if u := r.URL.RequestURI(); len(u) <= maxIntended && samePath(u) {
 					http.SetCookie(w, newIntended(base64.RawURLEncoding.EncodeToString([]byte(u)), intendedAge))
 				}
@@ -148,6 +149,44 @@ func RequireLogin(loginPath string) web.Middleware {
 			return nil
 		}
 	}
+}
+
+// isVisit reports whether r is a person going to a page, not something a page
+// loads by itself, such as a stream, a fetch, an image or a frame.
+func isVisit(r *http.Request) bool {
+	// Only a safe read can be repeated after the login.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+
+	// Skip a page loaded in case the person goes there. One the browser
+	// renders ahead counts: showing it sends no second request.
+	h := r.Header
+	purpose := cmp.Or(h.Get("Sec-Purpose"), h.Get("Purpose"))
+	if strings.Contains(purpose, "prefetch") && !strings.Contains(purpose, "prerender") {
+		return false
+	}
+
+	// A visit by the page package's client is a fetch to the browser. Its
+	// partial reloads count too: they send the person to the login page.
+	if h.Get("X-Inertia") != "" {
+		return true
+	}
+
+	// Most browsers say what the request is for.
+	if mode := h.Get("Sec-Fetch-Mode"); mode != "" {
+		dest := h.Get("Sec-Fetch-Dest")
+		return mode == "navigate" && (dest == "" || dest == "document")
+	}
+
+	// For the rest, go by what the client accepts: a page, or anything.
+	if h.Get("Upgrade") != "" {
+		return false
+	}
+
+	accept := h.Get("Accept")
+
+	return accept == "" || accept == "*/*" || strings.Contains(accept, "text/html")
 }
 
 // Intended returns the URL RequireLogin kept, until Login deletes it. It

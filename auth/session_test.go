@@ -349,6 +349,90 @@ func TestRequireLoginWhatItKeeps(t *testing.T) {
 	}
 }
 
+// TestRequireLoginKeepsVisits sends the headers browsers send and checks that
+// only a visit to a page is kept, and that any other request sets no cookie.
+func TestRequireLoginKeepsVisits(t *testing.T) {
+	m := newManager(t, "cookie")
+	guard := RequireLogin("/login")(whoami)
+
+	// The Accept headers of a page load, the page client and an image.
+	const (
+		html    = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+		inertia = "text/html, application/xhtml+xml"
+		image   = "image/avif,image/webp,image/*,*/*;q=0.8"
+	)
+
+	cases := []struct {
+		name    string
+		headers []string
+		keep    bool
+	}{
+		// Browsers that say what a request is for.
+		{"page", []string{"Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Accept", html}, true},
+		{"page rendered ahead", []string{"Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Sec-Purpose", "prefetch;prerender", "Accept", html}, true},
+		{"page prefetched", []string{"Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Sec-Purpose", "prefetch", "Accept", html}, false},
+		{"prefetch link", []string{"Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "empty", "Sec-Purpose", "prefetch", "Accept", "*/*"}, false},
+		{"frame", []string{"Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe", "Accept", html}, false},
+		{"stream", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", "text/event-stream"}, false},
+		{"fetch", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", "*/*"}, false},
+		{"fetch for JSON", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", "application/json"}, false},
+		{"image", []string{"Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "image", "Accept", image}, false},
+		{"script", []string{"Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "script", "Accept", "*/*"}, false},
+		{"websocket", []string{"Sec-Fetch-Mode", "websocket", "Sec-Fetch-Dest", "empty", "Connection", "Upgrade", "Upgrade", "websocket"}, false},
+
+		// The page client: a fetch for the browser, a visit for the person.
+		{"page client visit", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", inertia, "X-Requested-With", "XMLHttpRequest", "X-Inertia", "true"}, true},
+		{"page client partial reload", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", inertia, "X-Inertia", "true", "X-Inertia-Partial-Component", "Orders", "X-Inertia-Partial-Data", "orders"}, true},
+		{"page client prefetch", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", inertia, "X-Inertia", "true", "Purpose", "prefetch"}, false},
+
+		// Clients that do not say it.
+		{"plain page", []string{"Accept", html}, true},
+		{"plain page client visit", []string{"Accept", inertia, "X-Inertia", "true"}, true},
+		{"plain script, any type", []string{"Accept", "*/*"}, true},
+		{"plain request, no Accept", nil, true},
+		{"plain stream", []string{"Accept", "text/event-stream"}, false},
+		{"plain JSON", []string{"Accept", "application/json, text/plain, */*"}, false},
+		{"plain image", []string{"Accept", image}, false},
+		{"plain websocket", []string{"Connection", "Upgrade", "Upgrade", "websocket"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// An address kept a moment before comes along.
+			req := httptest.NewRequest("GET", "/orders?page=2", nil)
+			for i := 0; i < len(c.headers); i += 2 {
+				req.Header.Set(c.headers[i], c.headers[i+1])
+			}
+
+			before := newIntended(base64.RawURLEncoding.EncodeToString([]byte("/before")), intendedAge)
+			w, err := chain(m, guard, req, before)
+
+			// The answer is the same for every request.
+			if err != nil || w.Code != 303 || w.Header().Get("Location") != "/login" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("answer: %d %v %v", w.Code, err, w.Header())
+			}
+
+			got := cookieOf(w, intendedCookie)
+			if !c.keep {
+				if got != nil {
+					t.Fatalf("set %v, want the cookie left alone", got)
+				}
+
+				return
+			}
+
+			if got == nil {
+				t.Fatal("kept nothing")
+			}
+
+			next := httptest.NewRequest("POST", "/login", nil)
+			next.AddCookie(got)
+			if u := Intended(next, "/home"); u != "/orders?page=2" {
+				t.Fatalf("Intended = %q", u)
+			}
+		})
+	}
+}
+
 func TestIntended(t *testing.T) {
 	// read returns what Intended gives for an intended cookie holding u,
 	// encoded unless raw.
