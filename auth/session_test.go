@@ -380,6 +380,14 @@ func TestRequireLoginKeepsVisits(t *testing.T) {
 		{"script", []string{"Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "script", "Accept", "*/*"}, false},
 		{"websocket", []string{"Sec-Fetch-Mode", "websocket", "Sec-Fetch-Dest", "empty", "Connection", "Upgrade", "Upgrade", "websocket"}, false},
 
+		// Through a service worker that passes each request on. A frame's
+		// request looks the same as a page's there, so it is kept too.
+		{"page, Chrome worker", []string{"Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "empty", "Accept", html}, true},
+		{"page, Firefox worker", []string{"Sec-Fetch-Mode", "same-origin", "Sec-Fetch-Dest", "empty", "Accept", html}, true},
+		{"same-origin fetch", []string{"Sec-Fetch-Mode", "same-origin", "Sec-Fetch-Dest", "empty", "Accept", "*/*"}, false},
+		{"same-origin frame", []string{"Sec-Fetch-Mode", "same-origin", "Sec-Fetch-Dest", "iframe", "Accept", html}, false},
+		{"fetch for HTML", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", "text/html"}, false},
+
 		// The page client: a fetch for the browser, a visit for the person.
 		{"page client visit", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", inertia, "X-Requested-With", "XMLHttpRequest", "X-Inertia", "true"}, true},
 		{"page client partial reload", []string{"Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Accept", inertia, "X-Inertia", "true", "X-Inertia-Partial-Component", "Orders", "X-Inertia-Partial-Data", "orders"}, true},
@@ -394,6 +402,8 @@ func TestRequireLoginKeepsVisits(t *testing.T) {
 		{"plain JSON", []string{"Accept", "application/json, text/plain, */*"}, false},
 		{"plain image", []string{"Accept", image}, false},
 		{"plain websocket", []string{"Connection", "Upgrade", "Upgrade", "websocket"}, false},
+		{"plain websocket in a list", []string{"Connection", "Upgrade", "Upgrade", "h2c, WebSocket", "Accept", html}, false},
+		{"plain page offering h2c", []string{"Connection", "Upgrade, HTTP2-Settings", "Upgrade", "h2c", "Accept", html}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

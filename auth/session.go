@@ -173,20 +173,34 @@ func isVisit(r *http.Request) bool {
 		return true
 	}
 
-	// Most browsers say what the request is for.
+	// Most browsers say what the request is for. A page passed on by a
+	// service worker has the destination empty, and in Firefox the mode
+	// same-origin. A frame passed on by one looks the same, so it counts too.
+	accept := h.Get("Accept")
+	html := strings.Contains(accept, "text/html")
 	if mode := h.Get("Sec-Fetch-Mode"); mode != "" {
-		dest := h.Get("Sec-Fetch-Dest")
-		return mode == "navigate" && (dest == "" || dest == "document")
-	}
+		switch h.Get("Sec-Fetch-Dest") {
+		case "document":
+			return mode == "navigate"
+		case "", "empty":
+			return mode == "navigate" || mode == "same-origin" && html
+		}
 
-	// For the rest, go by what the client accepts: a page, or anything.
-	if h.Get("Upgrade") != "" {
 		return false
 	}
 
-	accept := h.Get("Accept")
+	// Of the rest, skip a WebSocket: Chrome sends no Sec-Fetch headers with
+	// one.
+	for _, v := range h.Values("Upgrade") {
+		for p := range strings.SplitSeq(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(p), "websocket") {
+				return false
+			}
+		}
+	}
 
-	return accept == "" || accept == "*/*" || strings.Contains(accept, "text/html")
+	// Then go by what the client accepts: a page, or anything.
+	return accept == "" || accept == "*/*" || html
 }
 
 // Intended returns the URL RequireLogin kept, until Login deletes it. It
