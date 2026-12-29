@@ -214,7 +214,7 @@ func (s *store) Listen(ctx context.Context, fn func(sse.Message)) error {
 }
 
 // Since returns up to n events on channels after the one with id, or
-// sse.ErrGone when the stream no longer holds it or more than 10,000
+// sse.ErrGone when the stream no longer holds it or more than 2000
 // events of every channel came after it.
 func (s *store) Since(ctx context.Context, id string, channels []string, n int) ([]sse.Message, error) {
 	if !streamID(id) {

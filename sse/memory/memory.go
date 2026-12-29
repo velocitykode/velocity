@@ -3,7 +3,7 @@
 //
 // It carries the events inside one process, for development and tests: a
 // second process never sees them. It keeps the events of the last
-// Config.Replay, up to 10,000, for the streams that reconnect.
+// Config.Replay, up to 2000, for the streams that reconnect.
 package memory
 
 import (

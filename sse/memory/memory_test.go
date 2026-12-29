@@ -108,7 +108,7 @@ func TestReplay(t *testing.T) {
 	}
 }
 
-// TestKeep checks that events past Replay, and past 10,000, are no longer
+// TestKeep checks that events past Replay, and past 2000, are no longer
 // kept.
 func TestKeep(t *testing.T) {
 	r := open(t, map[string]any{"SSEReplay": 50 * time.Millisecond})
