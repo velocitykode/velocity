@@ -69,11 +69,10 @@ func (h *Hub) Handler(s Socket) web.Handler {
 
 		// Switch protocols, which ends the request's trace, and take the
 		// connection from the server.
-		sum := sha1.Sum([]byte(key + keyGUID))
 		hd := w.Header()
 		hd.Set("Upgrade", "websocket")
 		hd.Set("Connection", "Upgrade")
-		hd.Set("Sec-WebSocket-Accept", base64.StdEncoding.EncodeToString(sum[:]))
+		hd.Set("Sec-WebSocket-Accept", accept(key))
 		w.WriteHeader(http.StatusSwitchingProtocols)
 		nc, brw, err := http.NewResponseController(w).Hijack()
 		if err != nil {
@@ -92,6 +91,13 @@ func (h *Hub) Handler(s Socket) web.Handler {
 
 		return nil
 	}
+}
+
+// accept returns the Sec-WebSocket-Accept that answers key (4.2.2).
+func accept(key string) string {
+	sum := sha1.Sum([]byte(key + keyGUID))
+
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 // handshake returns the key of the upgrade r, or answers it and returns

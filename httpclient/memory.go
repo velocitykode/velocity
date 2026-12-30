@@ -14,7 +14,8 @@ import (
 
 // NewTest returns a Client like New that hands every request to h in
 // memory, with cfg's limits, for tests. Nothing is dialed, so the dial guard,
-// Allow, DialTimeout and TLSTimeout do not apply.
+// Allow, DialTimeout and TLSTimeout do not apply. websocket.Dial reaches h
+// through it too.
 func NewTest(cfg Config, logger *log.Logger, requestID func(ctx context.Context) string, h http.Handler) (*Client, error) {
 	if h == nil {
 		return nil, errors.New("httpclient: Handler is nil")

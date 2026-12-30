@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
@@ -176,5 +177,23 @@ func TestTransportLimits(t *testing.T) {
 		if tr.MaxResponseHeaderBytes != 256<<10 || tr.MaxConnsPerHost != 64 || tr.MaxIdleConnsPerHost != 16 || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
 			t.Errorf("transport = %d header bytes, %d conns, %d idle, TLS %x", tr.MaxResponseHeaderBytes, tr.MaxConnsPerHost, tr.MaxIdleConnsPerHost, tr.TLSClientConfig.MinVersion)
 		}
+	}
+}
+
+// TestDialingLate checks that a connection that opens after its upgrade
+// failed is closed at once.
+func TestDialingLate(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+
+	d := &dialing{}
+	dial := d.via(t.Context(), func(context.Context, string, string) (net.Conn, error) { return client, nil })
+	d.close()
+	if nc, err := dial(t.Context(), "tcp", ""); nc != nil || !errors.Is(err, net.ErrClosed) {
+		t.Errorf("dial = %v, %v", nc, err)
+	}
+
+	if _, err := server.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Errorf("the other end reads %v", err)
 	}
 }

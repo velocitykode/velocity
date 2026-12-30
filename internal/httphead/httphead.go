@@ -134,6 +134,18 @@ func skipSpace(s string, i int) int {
 	return i
 }
 
+// Token reports whether s is a token, such as a header's name (RFC 9110,
+// 5.6.2).
+func Token(s string) bool {
+	for i := range len(s) {
+		if !tchar(s[i]) {
+			return false
+		}
+	}
+
+	return s != ""
+}
+
 // tchar reports whether c may appear in a token (RFC 9110, section 5.6.2).
 func tchar(c byte) bool {
 	switch {

@@ -1,6 +1,6 @@
 // Package websocket carries two-way live features over WebSockets (RFC
 // 6455): chat, presence, collaborative editing, a page that sends actions
-// with low latency.
+// with low latency. It also dials other WebSocket servers.
 //
 // A Hub rides on the app's sse hub: events published with sse's
 // Hub.Publish, from any process, reach the WebSocket connections on that
@@ -42,6 +42,19 @@
 // The browser's WebSocket does not reconnect by itself: the close code
 // says why the server closed, such as 1001 at shutdown or at WSMaxAge, and
 // 1013 over a connection limit, so the page knows when to come back.
+//
+// Dial is the other direction: it opens a connection to another server
+// through the app's httpclient, whose dial guard and time limits hold for
+// the start. The connection lives until Close, the other side's close, or
+// the end of ctx:
+//
+//	conn, err := websocket.Dial(ctx, client, "wss://chat.example.com/ws", websocket.DialConfig{
+//		Header:    http.Header{"Authorization": {"Bearer " + token}},
+//		Protocols: []string{"chat"},
+//	})
+//	defer conn.Close(websocket.CloseNormal, "")
+//	err = conn.Write(ctx, websocket.Text, []byte("hello"))
+//	kind, p, err := conn.Read(ctx)
 package websocket
 
 import (
@@ -58,8 +71,8 @@ import (
 	"go.vel.build/velocity/sse"
 )
 
-// closeWait is how long a server that sent a close waits for the
-// browser's, which a browser sends at once, before it closes TCP.
+// closeWait is how long the side that sent a close waits for the other
+// side's, which a browser sends at once, before it closes TCP.
 var closeWait = 2 * time.Second
 
 // settings is the hub's settings, which Open reads from the app's WS fields.

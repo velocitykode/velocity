@@ -93,3 +93,12 @@ func TestParams(t *testing.T) {
 		}
 	}
 }
+
+// TestToken checks what a token may hold.
+func TestToken(t *testing.T) {
+	for s, want := range map[string]bool{"channels.v2": true, "X-Team": true, "!#$%&'*+-.^_`|~09azAZ": true, "": false, "a b": false, "a,b": false, "a\r\n": false, "é": false, "a/b": false} {
+		if got := Token(s); got != want {
+			t.Errorf("Token(%q) = %v", s, got)
+		}
+	}
+}

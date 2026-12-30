@@ -51,6 +51,10 @@
 //	resp, err := c.Do(req, httpclient.Stream(time.Minute, time.Hour))
 //	for e, err := range httpclient.Events(resp, 1<<20) { ... }
 //
+// Dial of package websocket opens a WebSocket connection through a Client.
+// The guard and the time limits hold for its start. Once open, the
+// connection has no limit of the Client's and is not one of its 64.
+//
 // Options given to Do change that call alone; a later request built from the
 // same context gets the client's settings.
 //
@@ -308,7 +312,14 @@ func (c *Client) Do(req *http.Request, opts ...Option) (*http.Response, error) {
 	start := time.Now()
 	op := probe.Start(req.Context(), probe.HTTP, req.Method, req.URL.Host, nil)
 	resp, attempts, err := c.send(req, opts, op)
-	took := time.Since(start)
+	c.report(req, resp, attempts, time.Since(start), op, err)
+
+	return resp, err
+}
+
+// report writes the log line of a call that took took, ends its span op and
+// emits Called.
+func (c *Client) report(req *http.Request, resp *http.Response, attempts int, took time.Duration, op probe.Op, err error) {
 	c.log(req, resp, attempts, took, err)
 
 	// End the span: an error, or a 5xx answer, fails it.
@@ -319,8 +330,6 @@ func (c *Client) Do(req *http.Request, opts ...Option) (*http.Response, error) {
 
 	op.End(status, err)
 	emitCalled(req, reached(req, resp, err).Host, status, attempts, took, err)
-
-	return resp, err
 }
 
 // Get sends a GET for url with ctx and opts.
@@ -348,15 +357,7 @@ func (c *Client) send(req *http.Request, opts []Option, op probe.Op) (*http.Resp
 	ctx = context.WithValue(ctx, hopsKey{}, new(int))
 
 	// Pick the request id and the trace headers once, for every attempt.
-	h := callHeaders{}
-	if c.requestID != nil && !hasHeader(req.Header, requestIDHeader) {
-		h.id = c.requestID(req.Context())
-	}
-
-	if op.Valid() && !hasHeader(req.Header, traceparentHeader) {
-		h.parent, h.state = op.Traceparent()
-	}
-
+	h := c.headers(req, op)
 	for n := 1; ; n++ {
 		// Send one attempt; a redirect error comes with a closed response.
 		start := time.Now()
@@ -440,6 +441,20 @@ func (c *Client) attempt(ctx context.Context, req *http.Request, n int, h callHe
 // and the trace's traceparent and tracestate, each when not "".
 type callHeaders struct {
 	id, parent, state string
+}
+
+// headers returns the headers a call of req in span op adds: none req has.
+func (c *Client) headers(req *http.Request, op probe.Op) callHeaders {
+	h := callHeaders{}
+	if c.requestID != nil && !hasHeader(req.Header, requestIDHeader) {
+		h.id = c.requestID(req.Context())
+	}
+
+	if op.Valid() && !hasHeader(req.Header, traceparentHeader) {
+		h.parent, h.state = op.Traceparent()
+	}
+
+	return h
 }
 
 // set adds h's headers to r.

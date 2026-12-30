@@ -40,7 +40,11 @@ const maxControl = 125
 // messages; a bigger one goes back to the garbage collector.
 const keepBuffer = 4 << 10
 
-// closeError is a client's breach of the protocol, and the code that
+// eager is the most memory a frame's header alone makes a reader take: the
+// default largest message, so only bigger ones grow step by step.
+const eager = 1 << 20
+
+// closeError is the other side's breach of the protocol, and the code that
 // closes its connection.
 type closeError struct {
 	code int
@@ -59,9 +63,12 @@ type peerClose struct{ code int }
 // Error says the client closed.
 func (peerClose) Error() string { return "websocket: the client closed" }
 
-// reader reads a client's frames.
+// reader reads the other side's frames.
 type reader struct {
 	br *bufio.Reader
+	// server is true when the other side is a server, which sends its
+	// frames unmasked; a client masks each one (5.1).
+	server bool
 	// max is the largest message; buf holds the one being read.
 	max int
 	buf []byte
@@ -120,13 +127,27 @@ func (r *reader) next() (op byte, p []byte, err error) {
 			return 0, nil, breach(codeTooBig, "a message over the limit")
 		}
 
+		// Take the memory of a frame over eager as its bytes come, not on its
+		// header's word, doubling so that each byte is copied about once.
 		start := len(p)
-		p = slices.Grow(p, int(n))[:start+int(n)]
-		r.buf = p
-		if _, err := io.ReadFull(r.br, p[start:]); err != nil {
-			return 0, nil, err
+		for left := int(n); left > 0; {
+			at, step := len(p), min(left, max(eager, len(p)))
+
+			// A first frame is most often the whole message: take no more
+			// than it needs. Later ones grow with room to spare.
+			if start == 0 && n > eager && cap(p) < at+step {
+				p = append(make([]byte, 0, at+step), p...)
+			}
+
+			p = slices.Grow(p, step)[:at+step]
+			if _, err := io.ReadFull(r.br, p[at:]); err != nil {
+				return 0, nil, err
+			}
+
+			left -= step
 		}
 
+		r.buf = p
 		mask(p[start:], key)
 		if !fin {
 			continue
@@ -141,7 +162,7 @@ func (r *reader) next() (op byte, p []byte, err error) {
 	}
 }
 
-// header reads one frame's header, refusing what a server must (5.2).
+// header reads one frame's header, refusing what RFC 6455 says to (5.2).
 func (r *reader) header() (fin bool, op byte, n int64, key [4]byte, err error) {
 	if err = r.frame(); err != nil {
 		return
@@ -159,8 +180,10 @@ func (r *reader) header() (fin bool, op byte, n int64, key [4]byte, err error) {
 		err = breach(codeProtocol, "a reserved bit is set")
 	case op > opBinary && op < opClose, op > opPong:
 		err = breach(codeProtocol, "an unknown opcode")
-	case h[1]&0x80 == 0:
+	case !r.server && h[1]&0x80 == 0:
 		err = breach(codeProtocol, "a client frame that is not masked")
+	case r.server && h[1]&0x80 != 0:
+		err = breach(codeProtocol, "a server frame that is masked")
 	}
 
 	if err != nil {
@@ -197,42 +220,59 @@ func (r *reader) header() (fin bool, op byte, n int64, key [4]byte, err error) {
 		n = int64(u)
 	}
 
-	// Read the masking key.
-	_, err = io.ReadFull(r.br, key[:])
+	// Read the masking key; a server's frame has none, and the zero key
+	// changes nothing.
+	if !r.server {
+		_, err = io.ReadFull(r.br, key[:])
+	}
 
 	return
 }
 
-// mask applies key to p (5.3).
+// mask applies key to p (5.3); the zero key changes nothing.
 func mask(p []byte, key [4]byte) {
+	if key == [4]byte{} {
+		return
+	}
+
 	for i := range p {
 		p[i] ^= key[i&3]
 	}
 }
 
 // frame appends a server frame of op with payload p, unmasked (5.1).
-func frame(b []byte, op byte, p []byte) []byte {
+func frame(b []byte, op byte, p []byte) []byte { return append(head(b, op, len(p), 0), p...) }
+
+// maskBit is the bit of a header that says a masking key follows it.
+const maskBit = 0x80
+
+// head appends the header of a whole message of op and n payload bytes,
+// with bit, maskBit or 0, set (5.2).
+func head(b []byte, op byte, n int, bit byte) []byte {
 	b = append(b, 0x80|op)
-	switch n := len(p); {
+	switch {
 	case n < 126:
-		b = append(b, byte(n))
+		return append(b, bit|byte(n))
 	case n <= 0xFFFF:
-		b = binary.BigEndian.AppendUint16(append(b, 126), uint16(n))
-	default:
-		b = binary.BigEndian.AppendUint64(append(b, 127), uint64(n))
+		return binary.BigEndian.AppendUint16(append(b, bit|126), uint16(n))
 	}
 
-	return append(b, p...)
+	return binary.BigEndian.AppendUint64(append(b, bit|127), uint64(n))
 }
 
 // closeFrame returns a close frame with code and reason, or with no
 // payload for codeNoStatus (5.5.1).
 func closeFrame(code int, reason string) []byte {
+	return frame(nil, opClose, closePayload(code, reason))
+}
+
+// closePayload returns the payload of a close frame, none for codeNoStatus.
+func closePayload(code int, reason string) []byte {
 	if code == codeNoStatus {
-		return frame(nil, opClose, nil)
+		return nil
 	}
 
-	return frame(nil, opClose, append(binary.BigEndian.AppendUint16(nil, uint16(code)), reason...))
+	return append(binary.BigEndian.AppendUint16(nil, uint16(code)), reason...)
 }
 
 // parseClose returns the code of a client's close payload p, codeNoStatus
@@ -257,7 +297,7 @@ func parseClose(p []byte) (int, error) {
 	return code, nil
 }
 
-// sendable reports whether a client may send code in a close frame
+// sendable reports whether a side may send code in a close frame
 // (7.4.1, 7.4.2, and the IANA registry up to 1014).
 func sendable(code int) bool {
 	return code >= 1000 && code <= 1003 || code >= 1007 && code <= 1014 || code >= 3000 && code <= 4999
